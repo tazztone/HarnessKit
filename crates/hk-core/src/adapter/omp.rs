@@ -87,11 +87,17 @@ impl AgentAdapter for OmpAdapter {
     }
 
     fn skill_dirs(&self) -> Vec<PathBuf> {
-        // Native omp skills live one level under ~/.omp/agent/skills/.
-        // (omp also reads .agents/skills and .claude/skills via its own
-        // discovery providers, but those are owned by the agents/codex/claude
-        // adapters — don't double-claim them here.)
-        vec![self.agent_dir().join("skills")]
+        // Native omp skills live one level under ~/.omp/agent/skills/ (first,
+        // so it stays the install target). omp also loads auto-learn skills from
+        // ~/.omp/agent/managed-skills/ (`omp-managed` provider, always) and
+        // the shared ~/.agents/skills/ (`agents` provider, on unless
+        // `skills.enableAgentsUser` is false), the same cross-agent dir
+        // cursor/gemini/copilot claim.
+        vec![
+            self.agent_dir().join("skills"),
+            self.agent_dir().join("managed-skills"),
+            self.home.join(".agents").join("skills"),
+        ]
     }
 
     fn mcp_config_path(&self) -> PathBuf {
@@ -261,6 +267,13 @@ impl AgentAdapter for OmpAdapter {
 
     fn project_skill_dirs(&self) -> Vec<String> {
         vec![".omp/skills".into()]
+    }
+
+    fn project_skill_read_dirs(&self) -> Vec<String> {
+        // omp also loads project skills from .agents/skills (`agents`
+        // provider) and .claude/skills (`claude` provider), both on by
+        // default; writes stay on .omp/skills.
+        vec![".agents/skills".into(), ".claude/skills".into()]
     }
 
     fn project_mcp_config_relpath(&self) -> Option<String> {
@@ -451,7 +464,11 @@ mod tests {
         assert_eq!(adapter.base_dir(), PathBuf::from("/h/.omp"));
         assert_eq!(
             adapter.skill_dirs(),
-            vec![PathBuf::from("/h/.omp/agent/skills")]
+            vec![
+                PathBuf::from("/h/.omp/agent/skills"),
+                PathBuf::from("/h/.omp/agent/managed-skills"),
+                PathBuf::from("/h/.agents/skills"),
+            ]
         );
         assert_eq!(
             adapter.mcp_config_path(),
@@ -464,6 +481,10 @@ mod tests {
         assert_eq!(
             adapter.project_skill_dirs(),
             vec![".omp/skills".to_string()]
+        );
+        assert_eq!(
+            adapter.project_skill_read_dirs(),
+            vec![".agents/skills".to_string(), ".claude/skills".to_string()]
         );
         assert_eq!(
             adapter.project_mcp_config_relpath(),
