@@ -148,6 +148,18 @@ interface ExtensionState {
   checkUpdates: () => Promise<void>;
   updateExtension: (id: string) => Promise<boolean>;
   updateAll: () => Promise<number>;
+  batchUpdateSelected: (groupKeys: Set<string>) => Promise<number>;
+  removeInstancesBatch: (
+    items: {
+      key: string;
+      ids: string[];
+      cliBinaryPaths?: string[];
+    }[],
+    opts?: {
+      onResult?: (key: string, error?: string) => void;
+      shouldStop?: () => boolean;
+    },
+  ) => Promise<void>;
   deleteInstances: (groupKey: string, ids: string[]) => Promise<void>;
   grouped: () => GroupedExtension[];
   filtered: () => GroupedExtension[];
@@ -612,6 +624,107 @@ export const useExtensionStore = create<ExtensionState>((set, get) => ({
       set({ updatingAll: false });
     }
     return updated;
+  },
+
+  async batchUpdateSelected(groupKeys) {
+    const groups = get()
+      .grouped()
+      .filter((g) => groupKeys.has(g.groupKey));
+    const updateStatuses = get().updateStatuses;
+    const toUpdate: { groupName: string; id: string; siblingIds: string[] }[] =
+      [];
+    for (const group of groups) {
+      const updatableInst = group.instances.find(
+        (inst) => updateStatuses.get(inst.id)?.status === "update_available",
+      );
+      if (updatableInst) {
+        toUpdate.push({
+          groupName: group.name,
+          id: updatableInst.id,
+          siblingIds: group.instances.map((i) => i.id),
+        });
+      }
+    }
+    if (toUpdate.length === 0) return 0;
+    set({ updatingAll: true });
+    let updated = 0;
+    try {
+      const skippedNames: string[] = [];
+      for (const { groupName, id, siblingIds } of toUpdate) {
+        try {
+          const result = await api.updateExtension(id);
+          if (result.skipped) {
+            skippedNames.push(groupName);
+            const statuses = new Map(get().updateStatuses);
+            const removedStatus = { status: "removed_from_repo" as const };
+            for (const sid of siblingIds) {
+              statuses.set(sid, removedStatus);
+            }
+            set({ updateStatuses: statuses });
+            continue;
+          }
+          const statuses = new Map(get().updateStatuses);
+          for (const sid of siblingIds) {
+            statuses.delete(sid);
+          }
+          set({ updateStatuses: statuses });
+          updated++;
+        } catch (e: unknown) {
+          console.error("Failed to update extension:", e);
+          const msg = e instanceof Error ? e.message : String(e);
+          toast.error(
+            i18n.t("extensions:page.failedUpdate", {
+              name: groupName,
+              msg,
+            }),
+          );
+        }
+      }
+      if (skippedNames.length > 0) {
+        toast.warning(
+          i18n.t("extensions:page.noLongerAvailable", {
+            count: skippedNames.length,
+            names: skippedNames.join(", "),
+          }),
+        );
+      }
+      await get().rescanAndFetch();
+    } finally {
+      set({ updatingAll: false });
+    }
+    return updated;
+  },
+
+  async removeInstancesBatch(items, { onResult, shouldStop } = {}) {
+    for (const item of items) {
+      if (shouldStop?.()) break;
+      let error: string | undefined;
+      try {
+        for (const id of item.ids) {
+          await api.deleteExtension(id);
+        }
+        for (const binPath of item.cliBinaryPaths ?? []) {
+          await api
+            .uninstallCliBinary(binPath)
+            .catch((e) => console.error("Failed to remove CLI binary:", e));
+        }
+      } catch (e) {
+        error = parseError(e).message;
+      }
+      if (!error) {
+        const removedIds = new Set(item.ids);
+        set((s) => ({
+          extensions: s.extensions.filter((e) => !removedIds.has(e.id)),
+        }));
+      }
+      onResult?.(item.key, error);
+    }
+    try {
+      await get().rescanAndFetch();
+    } catch (e) {
+      console.error("Failed to rescan after bulk removal:", e);
+      await get().fetch();
+    }
   },
 
   async deleteInstances(groupKey, instanceIds) {

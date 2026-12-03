@@ -110,7 +110,12 @@
     "deleteSuccess": "擴充已刪除。將在新 session 生效",
     "deleteFailedReason": "無法刪除 {{name}}：{{msg}}",
     "deleteFromAgentsSuccess": "已從 {{agents}} 刪除。將在新 session 生效",
-    "deleteFailed": "刪除失敗"
+    "deleteFailed": "刪除失敗",
+    "clickToRemoveFromAgent": "已安裝到 {{agent}} — 點擊移除",
+    "clickToInstallToAgent": "點擊安裝到 {{agent}}",
+    "confirmRemoveFromAgent": "從 {{agent}} 移除？",
+    "sharedAgentRemoveWarning": "共用目錄 — 移除後也會從 {{agents}} 中移除。",
+    "removeFromAgentButton": "從 {{agent}} 移除"
   },
   "header": {
     "viewAuditTooltip": "檢視稽核詳情",
@@ -118,6 +123,7 @@
     "update": "更新",
     "updated": "{{name}} 已更新",
     "updateFailed": "更新失敗：{{msg}}",
+    "deleteTooltip": "刪除擴充",
     "close": "關閉擴充詳情"
   },
   "install": {
@@ -208,6 +214,64 @@
       "includedElsewhere": "已透過其他所選項目包含",
       "noSource": "無可安裝副本"
     }
+  },
+  "selectionBar": {
+    "ariaLabel": "批次擴充操作",
+    "clearHint": "取消選取 (Esc)",
+    "enableCount": "啟用（{{count}}）",
+    "disableCount": "停用（{{count}}）",
+    "manageAgents": "管理代理",
+    "updateCount": "更新（{{count}}）",
+    "allBuiltInHint": "內建擴充可以停用，但無法刪除",
+    "delete": "刪除"
+  },
+  "manageAgents": {
+    "title": "管理代理",
+    "subtitle_one": "已選取 {{count}} 個擴充",
+    "subtitle_other": "已選取 {{count}} 個擴充",
+    "agentsLabel": "代理",
+    "quickRemoveFrom": "從 {{agent}} 移除",
+    "undoRemoveFrom": "復原從 {{agent}} 移除",
+    "reset": "重設",
+    "cliFullUninstallHint": "CLI 工具包必須透過刪除完整解除安裝",
+    "vendorBaselineHint": "內建擴充無法從其所屬代理移除",
+    "agentUnavailableHint": "所選項目皆無法安裝到此代理或從中移除",
+    "tileStagedInstall": "將向 {{agent}} 安裝缺少的項目 — 點擊切換",
+    "tileStagedRemove": "將從 {{agent}} 移除現有項目 — 點擊取消",
+    "tileClickToRemove": "已安裝到 {{agent}} — 點擊標記移除",
+    "tilePartialHint": "已安裝 {{installed}}/{{total}} — 點擊安裝缺少項目或移除",
+    "tileClickToInstall": "尚未安裝到 {{agent}} — 點擊標記安裝",
+    "legendHint": "點擊代理以標記安裝缺少的項目或移除既有副本。",
+    "sharedPathWarningTitle_one": "{{count}} 個項目與 {{agents}} 共用目錄，移除後也會一併從這些代理移除。",
+    "sharedPathWarningTitle_other": "{{count}} 個項目與 {{agents}} 共用目錄，移除後也會一併從這些代理移除。",
+    "andMore": "等另外 {{count}} 項",
+    "runningProgress": "正在套用 {{done}}/{{total}}…",
+    "removed_one": "已移除 {{count}} 項",
+    "removed_other": "已移除 {{count}} 項",
+    "nothingChanged": "未套用任何變更",
+    "applying": "正在套用…",
+    "removeCount": "移除（{{count}}）",
+    "applyBoth": "套用 (+{{installs}}, −{{removals}})",
+    "applyEmpty": "選擇要變更的代理",
+    "reason": {
+      "notInstalled": "未安裝",
+      "vendorBaseline": "內建",
+      "cliPartialUnsupported": "CLI 需透過刪除完整解除安裝"
+    }
+  },
+  "bulkDelete": {
+    "title": "刪除擴充",
+    "heading_one": "刪除 {{count}} 個擴充？",
+    "heading_other": "刪除 {{count}} 個擴充？",
+    "summary": "這將永久刪除 {{extensions}} 個擴充（磁碟上共 {{copies}} 個副本）。",
+    "cliBinaryWarning_one": "{{count}} 個 CLI 二進位檔也將被解除安裝：{{paths}}",
+    "cliBinaryWarning_other": "{{count}} 個 CLI 二進位檔也將被解除安裝：{{paths}}",
+    "skippedBuiltIn_one": "將跳過 {{count}} 個內建擴充（僅可停用）。",
+    "skippedBuiltIn_other": "將跳過 {{count}} 個內建擴充（僅可停用）。",
+    "deleting": "正在刪除 {{done}}/{{total}}…",
+    "deletedCount_one": "已刪除 {{count}} 項",
+    "deletedCount_other": "已刪除 {{count}} 項",
+    "confirmButton": "刪除（{{count}}）"
   },
   "detailPaths": {
     "paths": "路徑",

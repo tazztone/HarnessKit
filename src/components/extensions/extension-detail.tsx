@@ -12,6 +12,7 @@ import {
   Pencil,
   ShieldCheck,
   Trash2,
+  X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -30,6 +31,7 @@ import {
   installBlockReason,
   isVendorBaseline,
 } from "@/lib/agent-capabilities";
+import { findSiblingAgentsSharingDir } from "@/lib/agent-plan";
 import { copyPathToClipboard } from "@/lib/copy-path";
 import i18n from "@/lib/i18n";
 import { buildInstallPlan } from "@/lib/install-plan";
@@ -44,6 +46,7 @@ import {
   agentDisplayName,
   extensionGroupKey,
   groupOwnerRepo,
+  instanceDir,
   isValidPackFormat,
   normalizePack,
   sharesKindAndName,
@@ -84,6 +87,7 @@ export function ExtensionDetail() {
   const updateExtension = useExtensionStore((s) => s.updateExtension);
   const updatePack = useExtensionStore((s) => s.updatePack);
   const installPairs = useExtensionStore((s) => s.installPairs);
+  const removeInstancesBatch = useExtensionStore((s) => s.removeInstancesBatch);
   const deleteInstances = useExtensionStore((s) => s.deleteInstances);
   const extensions = useExtensionStore((s) => s.extensions);
   const group = grouped().find((g) => g.groupKey === selectedId);
@@ -136,6 +140,11 @@ export function ExtensionDetail() {
     }, 500);
   };
   const [deploying, setDeploying] = useState<string | null>(null);
+  // Inline confirmation when clicking an installed agent tile to remove it
+  const [confirmRemoveAgent, setConfirmRemoveAgent] = useState<string | null>(
+    null,
+  );
+  const [removingAgent, setRemovingAgent] = useState<string | null>(null);
   // Hermes cross-agent deploy: show category picker before confirming install
   const [hermesCategoryPicker, setHermesCategoryPicker] = useState(false);
   const [hermesCategories, setHermesCategories] = useState<string[]>([]);
@@ -254,6 +263,7 @@ export function ExtensionDetail() {
     setShowDelete(false);
     setDeleteAgents(new Set());
     setHermesCategoryPicker(false);
+    setConfirmRemoveAgent(null);
   }, [group?.groupKey]);
 
   // Load content + skill locations for any instances added after the initial load
@@ -294,6 +304,7 @@ export function ExtensionDetail() {
   useEffect(() => {
     setHermesCategoryPicker(false);
     setInstallTargetScope(null);
+    setConfirmRemoveAgent(null);
   }, [scope]);
 
   // Re-anchor the documentation tab when the group changes — the selected
@@ -333,6 +344,16 @@ export function ExtensionDetail() {
         })()
       : null;
 
+  const shipped = isVendorBaseline(
+    group.pack,
+    agents.flatMap((a) => a.capabilities?.vendor_baseline_packs ?? []),
+  );
+  const shippedTip = shipped
+    ? t("detail.deleteShippedTip", {
+        agent: agentDisplayName(group.instances[0].agents[0]),
+      })
+    : undefined;
+
   return (
     <div
       onWheel={(e) => e.stopPropagation()}
@@ -343,6 +364,9 @@ export function ExtensionDetail() {
         group={group}
         updateStatuses={updateStatuses}
         updateExtension={updateExtension}
+        onDelete={() => setShowDelete(true)}
+        deleteDisabled={shipped}
+        deleteDisabledTip={shippedTip}
         onClose={() => setSelectedId(null)}
       />
 
@@ -632,24 +656,8 @@ export function ExtensionDetail() {
             )}
         </div>
 
-        {/* 3. Agents + Deploy */}
-        <div className="mt-4">
-          <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            {t("detail.agents")}
-          </h4>
-          <div className="flex flex-wrap gap-1">
-            {visibleAgents(group, enabledAgentSet(agents)).map((agent) => (
-              <span
-                key={agent}
-                className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
-              >
-                {agentDisplayName(agent)}
-              </span>
-            ))}
-          </div>
-        </div>
-
-        {INSTALLABLE_KINDS.has(group.kind) &&
+        {/* 3. Unified Agents section — install to or remove directly from agents */}
+        {INSTALLABLE_KINDS.has(group.kind) ? (
           (() => {
             const detectedAgents = sortAgents(
               agents.filter((a) => a.detected && a.enabled),
@@ -657,10 +665,100 @@ export function ExtensionDetail() {
             );
             if (detectedAgents.length === 0) return null;
             const mcpTransport = group.instances[0]?.mcp_transport;
+            const enabledSet = enabledAgentSet(agents) ?? new Set<string>();
+            const inTargetScope = effectiveTarget
+              ? inScope(extensions, effectiveTarget)
+              : [];
+            const matchingInTarget = inTargetScope.filter((e) =>
+              sharesKindAndName(e, group.instances[0]),
+            );
+
+            // Compute details for the agent currently awaiting inline remove confirmation
+            const pendingCopies = confirmRemoveAgent
+              ? matchingInTarget.filter((e) =>
+                  e.agents.includes(confirmRemoveAgent),
+                )
+              : [];
+            const pendingDir =
+              pendingCopies.length > 0 ? instanceDir(pendingCopies[0]) : null;
+            const pendingPath =
+              pendingDir ??
+              (pendingCopies[0]
+                ? (instanceData.get(pendingCopies[0].id)?.path ?? null)
+                : null);
+            const pendingSharedAgents =
+              confirmRemoveAgent && group.kind === "skill"
+                ? findSiblingAgentsSharingDir(
+                    pendingDir,
+                    new Set([confirmRemoveAgent]),
+                    inTargetScope,
+                    enabledSet,
+                  )
+                : [];
+            const pendingSymlink = pendingCopies[0]
+              ? (instanceData.get(pendingCopies[0].id)?.symlink_target ??
+                skillLocations.find(
+                  ([a, dir]) =>
+                    a === confirmRemoveAgent &&
+                    (!pendingDir || dir === pendingDir),
+                )?.[2] ??
+                null)
+              : null;
+
+            const handleConfirmRemove = async () => {
+              if (!confirmRemoveAgent || pendingCopies.length === 0) return;
+              const targetAgent = confirmRemoveAgent;
+              const idsToRemove = pendingCopies.map((c) => c.id);
+              const willEmptyGroup = group.instances.every(
+                (inst) =>
+                  idsToRemove.includes(inst.id) ||
+                  (pendingDir !== null &&
+                    group.kind === "skill" &&
+                    instanceDir(inst) === pendingDir),
+              );
+              setRemovingAgent(targetAgent);
+              let removeError: string | undefined;
+              await removeInstancesBatch(
+                [
+                  {
+                    key: `detail-rm:${targetAgent}`,
+                    ids: idsToRemove,
+                  },
+                ],
+                {
+                  onResult: (_key, err) => {
+                    if (err) removeError = err;
+                  },
+                },
+              );
+              setRemovingAgent(null);
+              setConfirmRemoveAgent(null);
+              if (removeError) {
+                toast.error(
+                  t("detail.deleteFailedReason", {
+                    name: group.name,
+                    msg: removeError,
+                  }),
+                );
+                return;
+              }
+              if (willEmptyGroup) {
+                toast.success(t("detail.deleteSuccess"));
+                setSelectedId(null);
+              } else {
+                const affected = [targetAgent, ...pendingSharedAgents]
+                  .map(agentDisplayName)
+                  .join(", ");
+                toast.success(
+                  t("detail.deleteFromAgentsSuccess", { agents: affected }),
+                );
+              }
+            };
+
             return (
-              <div className="mt-3">
+              <div className="mt-4">
                 <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  {t("detail.installToAgent")}
+                  {t("detail.agents")}
                 </h4>
                 <div className="mb-2.5">
                   <ScopeTargetField
@@ -668,16 +766,13 @@ export function ExtensionDetail() {
                     value={effectiveTarget}
                     onChange={(s) => {
                       setInstallTargetScope(s);
-                      // A category picked for one target must not land
-                      // in another.
                       setHermesCategoryPicker(false);
+                      setConfirmRemoveAgent(null);
                     }}
                   />
                 </div>
                 <div className="flex flex-wrap gap-1.5" aria-live="polite">
                   {detectedAgents.map((agent) => {
-                    // Same gate as the bulk install plan, so a tile greyed
-                    // out here is exactly what a bulk run would skip.
                     const blockReason = installBlockReason(
                       agent,
                       group.kind,
@@ -685,72 +780,117 @@ export function ExtensionDetail() {
                       mcpTransport,
                     );
                     const blocked = blockReason !== null;
-                    // Already has a copy in the target scope: shown as
-                    // installed (check icon) instead of hidden, so the user
-                    // can see WHERE this extension already lives.
                     const isInstalled = agentsInTargetScope.has(agent.name);
+                    const canDirectRemove =
+                      isInstalled && !shipped && group.kind !== "cli";
+                    const isPendingRemove = confirmRemoveAgent === agent.name;
                     const isFlashing = justInstalled.has(agent.name);
+                    const isBusy = deploying !== null || removingAgent !== null;
                     const disabled =
                       !effectiveTarget ||
-                      deploying !== null ||
-                      blocked ||
-                      isInstalled;
+                      isBusy ||
+                      (isInstalled ? !canDirectRemove : blocked);
+
+                    const title = !effectiveTarget
+                      ? tm("detail.selectScopeFirst")
+                      : isInstalled
+                        ? shipped
+                          ? shippedTip
+                          : group.kind === "cli"
+                            ? t("manageAgents.cliFullUninstallHint")
+                            : t("detail.clickToRemoveFromAgent", {
+                                agent: agentDisplayName(agent.name),
+                              })
+                        : blockReason === "hook-unsupported"
+                          ? t("detail.hooksNotSupported")
+                          : blockReason === "mcp-unsupported"
+                            ? t("detail.mcpNotSupported")
+                            : blockReason === "global-hook-blocked"
+                              ? t("detail.kiroGlobalHooksPending")
+                              : blockReason === "scope-unsupported"
+                                ? t("detail.projectScopeUnsupported", {
+                                    agent: agentDisplayName(agent.name),
+                                    kind: group.kind,
+                                  })
+                                : blockReason === "transport-unsupported"
+                                  ? t("detail.remoteTransportUnsupported", {
+                                      agent: agentDisplayName(agent.name),
+                                      transport: (
+                                        mcpTransport ?? "http"
+                                      ).toUpperCase(),
+                                    })
+                                  : t("detail.clickToInstallToAgent", {
+                                      agent: agentDisplayName(agent.name),
+                                    });
+
                     return (
                       <button
                         key={agent.name}
+                        type="button"
                         disabled={disabled}
                         aria-disabled={disabled}
-                        title={
-                          !effectiveTarget
-                            ? tm("detail.selectScopeFirst")
-                            : blockReason === "hook-unsupported"
-                              ? t("detail.hooksNotSupported")
-                              : blockReason === "mcp-unsupported"
-                                ? t("detail.mcpNotSupported")
-                                : blockReason === "global-hook-blocked"
-                                  ? t("detail.kiroGlobalHooksPending")
-                                  : blockReason === "scope-unsupported"
-                                    ? t("detail.projectScopeUnsupported", {
-                                        agent: agentDisplayName(agent.name),
-                                        kind: group.kind,
-                                      })
-                                    : blockReason === "transport-unsupported"
-                                      ? t("detail.remoteTransportUnsupported", {
-                                          agent: agentDisplayName(agent.name),
-                                          transport: (
-                                            mcpTransport ?? "http"
-                                          ).toUpperCase(),
-                                        })
-                                      : undefined
-                        }
+                        title={title}
                         onClick={() => {
-                          if (!blocked && !isInstalled) runInstall(agent);
+                          if (isInstalled && canDirectRemove) {
+                            setHermesCategoryPicker(false);
+                            setConfirmRemoveAgent((prev) =>
+                              prev === agent.name ? null : agent.name,
+                            );
+                          } else if (!blocked && !isInstalled) {
+                            setConfirmRemoveAgent(null);
+                            runInstall(agent);
+                          }
                         }}
                         className={clsx(
-                          "flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-[background-color,border-color] duration-300 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary/10 disabled:hover:border-border",
-                          isFlashing
-                            ? "border-primary/40 bg-primary/20 text-foreground"
-                            : isInstalled
-                              ? "border-primary/20 bg-primary/10 text-foreground"
-                              : "border-border bg-primary/10 text-foreground hover:bg-primary/20 hover:border-ring",
+                          "group flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-[background-color,border-color,color] duration-200 disabled:cursor-not-allowed disabled:opacity-50",
+                          isPendingRemove
+                            ? "border-destructive/50 bg-destructive/10 text-destructive"
+                            : isFlashing
+                              ? "border-primary/40 bg-primary/20 text-foreground"
+                              : isInstalled
+                                ? canDirectRemove
+                                  ? "border-primary/30 bg-primary/10 text-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive"
+                                  : "border-primary/20 bg-primary/10 text-foreground"
+                                : "border-border bg-muted/30 text-muted-foreground hover:border-ring hover:bg-primary/10 hover:text-foreground",
                         )}
                       >
                         <div className={isInstalled ? "" : "opacity-90"}>
                           <AgentMascot name={agent.name} size={14} />
                         </div>
-                        {agentDisplayName(agent.name)}
-                        {isInstalled ? (
-                          <ShieldCheck
-                            size={14}
-                            className="animate-scale-in text-primary shrink-0"
-                          />
-                        ) : deploying === agent.name ? (
+                        <span>{agentDisplayName(agent.name)}</span>
+                        {removingAgent === agent.name ||
+                        deploying === agent.name ? (
                           <Loader2
                             size={12}
                             className="animate-spin shrink-0 text-muted-foreground"
                           />
+                        ) : isInstalled ? (
+                          canDirectRemove ? (
+                            isPendingRemove ? (
+                              <X
+                                size={13}
+                                className="shrink-0 text-destructive"
+                              />
+                            ) : (
+                              <>
+                                <ShieldCheck
+                                  size={14}
+                                  className="animate-scale-in shrink-0 text-primary group-hover:hidden"
+                                />
+                                <X
+                                  size={13}
+                                  className="hidden shrink-0 text-destructive group-hover:block"
+                                />
+                              </>
+                            )
+                          ) : (
+                            <ShieldCheck
+                              size={14}
+                              className="animate-scale-in shrink-0 text-primary"
+                            />
+                          )
                         ) : blocked ? (
-                          <span className="text-[10px] opacity-60 ml-0.5">
+                          <span className="ml-0.5 text-[10px] opacity-60">
                             (N/A)
                           </span>
                         ) : (
@@ -763,6 +903,70 @@ export function ExtensionDetail() {
                     );
                   })}
                 </div>
+
+                {/* Inline per-agent removal confirmation */}
+                {confirmRemoveAgent && pendingCopies.length > 0 && (
+                  <div className="mt-2.5 animate-fade-in space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs">
+                    <p className="font-medium text-foreground">
+                      {t("detail.confirmRemoveFromAgent", {
+                        agent: agentDisplayName(confirmRemoveAgent),
+                      })}
+                    </p>
+                    {pendingPath && (
+                      <p className="break-all font-mono text-[11px] text-muted-foreground">
+                        {pendingPath}
+                      </p>
+                    )}
+                    {pendingSharedAgents.length > 0 && (
+                      <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-warning">
+                        <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                        <span>
+                          {t("detail.sharedAgentRemoveWarning", {
+                            agents: pendingSharedAgents
+                              .map(agentDisplayName)
+                              .join(", "),
+                          })}
+                        </span>
+                      </div>
+                    )}
+                    {pendingSymlink && (
+                      <div className="flex items-start gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-warning">
+                        <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                        <span>
+                          {t("delete.symlinkWarning", {
+                            count: 1,
+                            paths: pendingSymlink,
+                          })}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={removingAgent !== null}
+                        onClick={handleConfirmRemove}
+                        className="flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1 text-xs font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+                      >
+                        {removingAgent === confirmRemoveAgent ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <Trash2 size={11} />
+                        )}
+                        {t("detail.removeFromAgentButton", {
+                          agent: agentDisplayName(confirmRemoveAgent),
+                        })}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={removingAgent !== null}
+                        onClick={() => setConfirmRemoveAgent(null)}
+                        className="rounded-lg px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                      >
+                        {tc("actions.cancel")}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Hermes category picker — shown after clicking the Hermes deploy button */}
                 {hermesCategoryPicker && (
@@ -810,7 +1014,25 @@ export function ExtensionDetail() {
                 )}
               </div>
             );
-          })()}
+          })()
+        ) : (
+          <div className="mt-4">
+            <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              {t("detail.agents")}
+            </h4>
+            <div className="flex flex-wrap gap-1.5">
+              {visibleAgents(group, enabledAgentSet(agents)).map((agent) => (
+                <span
+                  key={agent}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-primary/20 bg-primary/10 px-2.5 py-1 text-xs font-medium text-foreground"
+                >
+                  <AgentMascot name={agent} size={13} />
+                  {agentDisplayName(agent)}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 5. Permissions */}
         {group.permissions.length > 0 && (
@@ -921,37 +1143,18 @@ export function ExtensionDetail() {
 
         {/* 10. Delete trigger */}
         <div className="mt-4">
-          {(() => {
-            // A plugin that ships with its agent has no delete: the backend
-            // refuses it, because removing the files would leave the agent's
-            // own manifests naming a package that is gone.
-            const shipped = isVendorBaseline(
-              group.pack,
-              agents.flatMap(
-                (a) => a.capabilities?.vendor_baseline_packs ?? [],
-              ),
-            );
-            return (
-              <button
-                onClick={() => setShowDelete(true)}
-                disabled={shipped}
-                aria-disabled={shipped}
-                title={
-                  shipped
-                    ? t("detail.deleteShippedTip", {
-                        agent: agentDisplayName(group.instances[0].agents[0]),
-                      })
-                    : undefined
-                }
-                // No `pointer-events-none`: the tip is the whole point of the
-                // disabled state, and it only appears on hover.
-                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-              >
-                <Trash2 size={12} />
-                {t("detail.deleteButton")}
-              </button>
-            );
-          })()}
+          <button
+            onClick={() => setShowDelete(true)}
+            disabled={shipped}
+            aria-disabled={shipped}
+            title={shippedTip}
+            // No `pointer-events-none`: the tip is the whole point of the
+            // disabled state, and it only appears on hover.
+            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+          >
+            <Trash2 size={12} />
+            {t("detail.deleteButton")}
+          </button>
         </div>
 
         {/* Delete confirmation dialog */}

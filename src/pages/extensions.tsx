@@ -1,11 +1,14 @@
+import { clsx } from "clsx";
 import { ArrowDownCircle, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { BulkInstallDialog } from "@/components/extensions/bulk-install-dialog";
+import { BulkDeleteDialog } from "@/components/extensions/bulk-delete-dialog";
 import { ExtensionDetail } from "@/components/extensions/extension-detail";
 import { ExtensionFilters } from "@/components/extensions/extension-filters";
 import { ExtensionTable } from "@/components/extensions/extension-table";
+import { FloatingSelectionBar } from "@/components/extensions/floating-selection-bar";
+import { ManageAgentsDialog } from "@/components/extensions/manage-agents-dialog";
 import { useScope } from "@/hooks/use-scope";
 import { useAgentStore } from "@/stores/agent-store";
 import { inScope } from "@/stores/extension-helpers";
@@ -125,10 +128,13 @@ export default function ExtensionsPage() {
   const checkUpdates = useExtensionStore((s) => s.checkUpdates);
   const checkingUpdates = useExtensionStore((s) => s.checkingUpdates);
   const updateAll = useExtensionStore((s) => s.updateAll);
+  const batchUpdateSelected = useExtensionStore((s) => s.batchUpdateSelected);
   const updatingAll = useExtensionStore((s) => s.updatingAll);
   const updateStatuses = useExtensionStore((s) => s.updateStatuses);
+  const agentFilter = useExtensionStore((s) => s.agentFilter);
   const grouped = useExtensionStore((s) => s.grouped);
-  const [showBulkInstall, setShowBulkInstall] = useState(false);
+  const [showManageAgents, setShowManageAgents] = useState(false);
+  const [showBulkDelete, setShowBulkDelete] = useState(false);
   const updatesAvailable = useMemo(() => {
     return grouped().filter((g) =>
       g.instances.some(
@@ -240,56 +246,18 @@ export default function ExtensionsPage() {
               </button>
             )}
           </div>
-          {batchMode && (
-            <div className="animate-fade-in flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-2">
-              <span className="text-sm text-muted-foreground">
-                {t("page.selectedCount", { count: selectedIds.size })}
-              </span>
-              <button
-                onClick={() => {
-                  batchToggle(true);
-                  toast.success(
-                    t("page.enabledCount", { count: selectedIds.size }),
-                  );
-                }}
-                aria-label={t("page.enableSelectedAria")}
-                className="rounded-lg bg-primary px-3 py-1 text-xs text-primary-foreground hover:bg-primary/90"
-              >
-                {t("page.enable")}
-              </button>
-              <button
-                onClick={() => {
-                  batchToggle(false);
-                  toast.success(
-                    t("page.disabledCount", { count: selectedIds.size }),
-                  );
-                }}
-                aria-label={t("page.disableSelectedAria")}
-                className="rounded-lg bg-muted px-3 py-1 text-xs text-muted-foreground hover:bg-primary/10 hover:text-foreground"
-              >
-                {t("page.disable")}
-              </button>
-              <button
-                onClick={() => setShowBulkInstall(true)}
-                className="rounded-lg bg-muted px-3 py-1 text-xs text-muted-foreground hover:bg-primary/10 hover:text-foreground"
-              >
-                {t("page.installSelected")}
-              </button>
-              <button
-                onClick={clearSelection}
-                className="rounded-lg px-3 py-1 text-xs text-muted-foreground hover:text-foreground"
-              >
-                {tc("actions.cancel")}
-              </button>
-            </div>
-          )}
         </div>
         <ExtensionFilters />
       </div>
 
       {/* Scrollable content */}
       <div className="relative flex-1 min-h-0">
-        <div className="absolute inset-0 overflow-y-auto pb-4">
+        <div
+          className={clsx(
+            "absolute inset-0 overflow-y-auto",
+            batchMode ? "pb-20" : "pb-4",
+          )}
+        >
           {loading && extensions.length === 0 ? (
             <div
               className="rounded-xl border border-border overflow-hidden shadow-sm"
@@ -321,14 +289,63 @@ export default function ExtensionsPage() {
             <ExtensionDetail />
           </div>
         )}
+        <FloatingSelectionBar
+          selectedGroups={selectedGroups}
+          updateStatuses={updateStatuses}
+          updating={updatingAll}
+          hasDetailOpen={!!selectedId}
+          disableEscape={showManageAgents || showBulkDelete}
+          onEnable={() => {
+            const disabledCount = selectedGroups.filter(
+              (g) => !g.enabled,
+            ).length;
+            batchToggle(true);
+            toast.success(
+              t("page.enabledCount", {
+                count: disabledCount || selectedIds.size,
+              }),
+            );
+          }}
+          onDisable={() => {
+            const enabledCount = selectedGroups.filter((g) => g.enabled).length;
+            batchToggle(false);
+            toast.success(
+              t("page.disabledCount", {
+                count: enabledCount || selectedIds.size,
+              }),
+            );
+          }}
+          onManageAgents={() => setShowManageAgents(true)}
+          onUpdateSelected={() => {
+            batchUpdateSelected(selectedIds).then((n) => {
+              if (n > 0) {
+                toast.success(t("page.updatedCount", { count: n }));
+              }
+              clearSelection();
+            });
+          }}
+          onDeleteSelected={() => setShowBulkDelete(true)}
+          onClear={clearSelection}
+        />
       </div>
-      {showBulkInstall && (
-        <BulkInstallDialog
+      {showManageAgents && (
+        <ManageAgentsDialog
           groups={selectedGroups}
-          onClose={() => setShowBulkInstall(false)}
+          activeAgentFilter={agentFilter}
+          onClose={() => setShowManageAgents(false)}
           onDone={() => {
             clearSelection();
-            setShowBulkInstall(false);
+            setShowManageAgents(false);
+          }}
+        />
+      )}
+      {showBulkDelete && (
+        <BulkDeleteDialog
+          groups={selectedGroups}
+          onClose={() => setShowBulkDelete(false)}
+          onDone={() => {
+            clearSelection();
+            setShowBulkDelete(false);
           }}
         />
       )}

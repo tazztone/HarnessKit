@@ -110,7 +110,12 @@
     "deleteSuccess": "扩展已删除。将在新会话中生效",
     "deleteFailedReason": "无法删除 {{name}}：{{msg}}",
     "deleteFromAgentsSuccess": "已从 {{agents}} 中删除。将在新会话中生效",
-    "deleteFailed": "删除失败"
+    "deleteFailed": "删除失败",
+    "clickToRemoveFromAgent": "已安装到 {{agent}} — 点击移除",
+    "clickToInstallToAgent": "点击安装到 {{agent}}",
+    "confirmRemoveFromAgent": "从 {{agent}} 移除？",
+    "sharedAgentRemoveWarning": "共享目录 — 移除后也会从 {{agents}} 中移除。",
+    "removeFromAgentButton": "从 {{agent}} 移除"
   },
   "header": {
     "viewAuditTooltip": "查看审计详情",
@@ -118,6 +123,7 @@
     "update": "更新",
     "updated": "{{name}} 已更新",
     "updateFailed": "更新失败： {{msg}}",
+    "deleteTooltip": "删除扩展",
     "close": "关闭扩展详情"
   },
   "install": {
@@ -208,6 +214,64 @@
       "includedElsewhere": "已通过其他所选项包含",
       "noSource": "无可安装副本"
     }
+  },
+  "selectionBar": {
+    "ariaLabel": "批量扩展操作",
+    "clearHint": "取消选择 (Esc)",
+    "enableCount": "启用 ({{count}})",
+    "disableCount": "禁用 ({{count}})",
+    "manageAgents": "管理智能体",
+    "updateCount": "更新 ({{count}})",
+    "allBuiltInHint": "内建扩展可以禁用，但无法删除",
+    "delete": "删除"
+  },
+  "manageAgents": {
+    "title": "管理智能体",
+    "subtitle_one": "已选择 {{count}} 个扩展",
+    "subtitle_other": "已选择 {{count}} 个扩展",
+    "agentsLabel": "智能体",
+    "quickRemoveFrom": "从 {{agent}} 移除",
+    "undoRemoveFrom": "撤销从 {{agent}} 移除",
+    "reset": "重置",
+    "cliFullUninstallHint": "CLI 工具包必须通过删除完整卸载",
+    "vendorBaselineHint": "内建扩展无法从其所属智能体移除",
+    "agentUnavailableHint": "所选项均无法安装到此智能体或从中移除",
+    "tileStagedInstall": "将向 {{agent}} 安装缺失项 — 点击切换",
+    "tileStagedRemove": "将从 {{agent}} 移除已有项 — 点击取消",
+    "tileClickToRemove": "已安装到 {{agent}} — 点击标记移除",
+    "tilePartialHint": "已安装 {{installed}}/{{total}} — 点击安装缺失项或移除",
+    "tileClickToInstall": "未安装到 {{agent}} — 点击标记安装",
+    "legendHint": "点击智能体以标记安装缺失项或移除已有副本。",
+    "sharedPathWarningTitle_one": "{{count}} 项与 {{agents}} 共享目录，移除后也会一并从这些智能体移除。",
+    "sharedPathWarningTitle_other": "{{count}} 项与 {{agents}} 共享目录，移除后也会一并从这些智能体移除。",
+    "andMore": "等另外 {{count}} 项",
+    "runningProgress": "正在应用 {{done}}/{{total}}…",
+    "removed_one": "已移除 {{count}} 项",
+    "removed_other": "已移除 {{count}} 项",
+    "nothingChanged": "未应用任何更改",
+    "applying": "正在应用…",
+    "removeCount": "移除 ({{count}})",
+    "applyBoth": "应用 (+{{installs}}, −{{removals}})",
+    "applyEmpty": "选择要更改的智能体",
+    "reason": {
+      "notInstalled": "未安装",
+      "vendorBaseline": "内建",
+      "cliPartialUnsupported": "CLI 需通过删除完整卸载"
+    }
+  },
+  "bulkDelete": {
+    "title": "删除扩展",
+    "heading_one": "删除 {{count}} 个扩展？",
+    "heading_other": "删除 {{count}} 个扩展？",
+    "summary": "这将永久删除 {{extensions}} 个扩展（磁盘上共 {{copies}} 个副本）。",
+    "cliBinaryWarning_one": "{{count}} 个 CLI 二进制文件也将被卸载：{{paths}}",
+    "cliBinaryWarning_other": "{{count}} 个 CLI 二进制文件也将被卸载：{{paths}}",
+    "skippedBuiltIn_one": "将跳过 {{count}} 个内建扩展（仅可禁用）。",
+    "skippedBuiltIn_other": "将跳过 {{count}} 个内建扩展（仅可禁用）。",
+    "deleting": "正在删除 {{done}}/{{total}}…",
+    "deletedCount_one": "已删除 {{count}} 项",
+    "deletedCount_other": "已删除 {{count}} 项",
+    "confirmButton": "删除 ({{count}})"
   },
   "detailPaths": {
     "paths": "路径",

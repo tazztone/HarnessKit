@@ -110,7 +110,12 @@
     "deleteSuccess": "Extension deleted. Takes effect in new sessions",
     "deleteFailedReason": "Could not delete {{name}}: {{msg}}",
     "deleteFromAgentsSuccess": "Deleted from {{agents}}. Takes effect in new sessions",
-    "deleteFailed": "Failed to delete"
+    "deleteFailed": "Failed to delete",
+    "clickToRemoveFromAgent": "Installed on {{agent}} — click to remove",
+    "clickToInstallToAgent": "Click to install to {{agent}}",
+    "confirmRemoveFromAgent": "Remove from {{agent}}?",
+    "sharedAgentRemoveWarning": "Shared directory — removing this also removes it from {{agents}}.",
+    "removeFromAgentButton": "Remove from {{agent}}"
   },
   "header": {
     "viewAuditTooltip": "View audit details",
@@ -118,6 +123,7 @@
     "update": "Update",
     "updated": "{{name}} updated",
     "updateFailed": "Update failed: {{msg}}",
+    "deleteTooltip": "Delete extension",
     "close": "Close extension details"
   },
   "install": {
@@ -208,6 +214,64 @@
       "includedElsewhere": "included via another selected item",
       "noSource": "no installable copy"
     }
+  },
+  "selectionBar": {
+    "ariaLabel": "Bulk extension actions",
+    "clearHint": "Clear selection (Esc)",
+    "enableCount": "Enable ({{count}})",
+    "disableCount": "Disable ({{count}})",
+    "manageAgents": "Manage Agents",
+    "updateCount": "Update ({{count}})",
+    "allBuiltInHint": "Built-in extensions can be disabled but not deleted",
+    "delete": "Delete"
+  },
+  "manageAgents": {
+    "title": "Manage agents",
+    "subtitle_one": "{{count}} extension selected",
+    "subtitle_other": "{{count}} extensions selected",
+    "agentsLabel": "Agents",
+    "quickRemoveFrom": "Remove from {{agent}}",
+    "undoRemoveFrom": "Undo remove from {{agent}}",
+    "reset": "Reset",
+    "cliFullUninstallHint": "CLI bundles must be uninstalled completely via Delete",
+    "vendorBaselineHint": "Built-in extension cannot be removed from its agent",
+    "agentUnavailableHint": "No selected items can be installed to or removed from this agent",
+    "tileStagedInstall": "Will install missing items to {{agent}} — click to change",
+    "tileStagedRemove": "Will remove installed items from {{agent}} — click to cancel",
+    "tileClickToRemove": "Installed on {{agent}} — click to stage removal",
+    "tilePartialHint": "Installed on {{installed}} of {{total}} — click to install missing or remove",
+    "tileClickToInstall": "Not installed on {{agent}} — click to stage install",
+    "legendHint": "Click an agent to stage installing missing items or removing existing copies.",
+    "sharedPathWarningTitle_one": "{{count}} item shares a directory with {{agents}} and will also be removed there.",
+    "sharedPathWarningTitle_other": "{{count}} items share directories with {{agents}} and will also be removed there.",
+    "andMore": "+{{count}} more",
+    "runningProgress": "Applying {{done}} of {{total}}…",
+    "removed_one": "{{count}} removed",
+    "removed_other": "{{count}} removed",
+    "nothingChanged": "No changes applied",
+    "applying": "Applying…",
+    "removeCount": "Remove ({{count}})",
+    "applyBoth": "Apply (+{{installs}}, −{{removals}})",
+    "applyEmpty": "Select agents to change",
+    "reason": {
+      "notInstalled": "not installed",
+      "vendorBaseline": "built-in",
+      "cliPartialUnsupported": "CLI must be uninstalled via Delete"
+    }
+  },
+  "bulkDelete": {
+    "title": "Delete extensions",
+    "heading_one": "Delete {{count}} extension?",
+    "heading_other": "Delete {{count}} extensions?",
+    "summary": "This will permanently remove {{extensions}} extension(s) ({{copies}} copies on disk).",
+    "cliBinaryWarning_one": "{{count}} CLI binary will also be uninstalled: {{paths}}",
+    "cliBinaryWarning_other": "{{count}} CLI binaries will also be uninstalled: {{paths}}",
+    "skippedBuiltIn_one": "{{count}} built-in extension will be skipped (can only be disabled).",
+    "skippedBuiltIn_other": "{{count}} built-in extensions will be skipped (can only be disabled).",
+    "deleting": "Deleting {{done}} of {{total}}…",
+    "deletedCount_one": "{{count}} deleted",
+    "deletedCount_other": "{{count}} deleted",
+    "confirmButton": "Delete ({{count}})"
   },
   "detailPaths": {
     "paths": "Paths",
