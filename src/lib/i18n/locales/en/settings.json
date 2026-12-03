@@ -78,6 +78,27 @@
     "checkForUpdates": "Check for Updates",
     "upToDate": "You're up to date"
   },
+  "disableAgent": {
+    "title": "Disable {{agent}}?",
+    "subtitle": "Disabling hides this agent in HarnessKit without deleting its files unless you choose to uninstall them.",
+    "exclusiveHeading_one": "{{count}} extension is installed exclusively on {{agent}}:",
+    "exclusiveHeading_other": "{{count}} extensions are installed exclusively on {{agent}}:",
+    "exclusiveHint": "You can uninstall these agent-exclusive files now, or keep them on disk.",
+    "noExclusive": "{{agent}} has no exclusive extensions on disk.",
+    "sharedNoteWithAgents_one": "{{count}} extension is shared with {{agents}} (e.g. via a shared skills directory) and will be kept intact.",
+    "sharedNoteWithAgents_other": "{{count}} extensions are shared with {{agents}} (e.g. via shared skills directories) and will be kept intact.",
+    "sharedNoteGeneric_one": "{{count}} shared or CLI extension will be kept intact.",
+    "sharedNoteGeneric_other": "{{count}} shared or CLI extensions will be kept intact.",
+    "vendorNote_one": "{{count}} built-in {{agent}} extension is shipped by the vendor and stays untouched.",
+    "vendorNote_other": "{{count}} built-in {{agent}} extensions are shipped by the vendor and stay untouched.",
+    "removingProgress": "Removing {{done}} of {{total}}…",
+    "disableOnly": "Disable only",
+    "disableConfirm": "Disable {{agent}}",
+    "disableAndUninstall": "Disable & uninstall ({{count}})",
+    "removedToast_one": "Disabled {{agent}} and uninstalled {{count}} extension",
+    "removedToast_other": "Disabled {{agent}} and uninstalled {{count}} extensions",
+    "partialToast": "Disabled {{agent}}. Uninstalled {{removed}}, {{failed}} failed."
+  },
   "footer": {
     "tagline": "One home for every agent",
     "github": "GitHub"

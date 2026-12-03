@@ -15,6 +15,11 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
+import { DisableAgentDialog } from "@/components/settings/disable-agent-dialog";
+import {
+  type AgentCleanupAnalysis,
+  analyzeAgentCleanup,
+} from "@/lib/agent-plan";
 import { openDirectoryPicker } from "@/lib/dialog";
 import {
   applyLanguagePreference,
@@ -25,6 +30,7 @@ import { api } from "@/lib/invoke";
 import { isDesktop, isMac } from "@/lib/transport";
 import { agentDisplayName, type DiscoveredProject } from "@/lib/types";
 import { useAgentStore } from "@/stores/agent-store";
+import { useExtensionStore } from "@/stores/extension-store";
 import { useProjectStore } from "@/stores/project-store";
 import { toast } from "@/stores/toast-store";
 import type { AgentVisibility, AppIcon, ThemeName } from "@/stores/ui-store";
@@ -203,10 +209,16 @@ export default function SettingsPage() {
     setEnabled,
     setEnabledBulk,
   } = useAgentStore();
+  const hasFetchedExtensions = useExtensionStore((s) => s.hasFetched);
+  const fetchExtensions = useExtensionStore((s) => s.fetch);
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [editingAgent, setEditingAgent] = useState<string | null>(null);
   const [editingPath, setEditingPath] = useState("");
+  const [pendingDisable, setPendingDisable] = useState<{
+    agent: string;
+    analysis: AgentCleanupAnalysis;
+  } | null>(null);
   const [adding, setAdding] = useState(false);
   const [projectPathInput, setProjectPathInput] = useState("");
   const [discoveredProjects, setDiscoveredProjects] = useState<
@@ -223,6 +235,33 @@ export default function SettingsPage() {
   useEffect(() => {
     fetchAgents();
   }, [fetchAgents]);
+
+  useEffect(() => {
+    if (!hasFetchedExtensions) {
+      void fetchExtensions();
+    }
+  }, [hasFetchedExtensions, fetchExtensions]);
+
+  const handleToggleAgentEnabled = async (
+    agent: string,
+    currentlyEnabled: boolean,
+  ) => {
+    if (!currentlyEnabled) {
+      await setEnabled(agent, true);
+      return;
+    }
+    if (!useExtensionStore.getState().hasFetched) {
+      await fetchExtensions();
+    }
+    const latestExtensions = useExtensionStore.getState().extensions;
+    const latestAgents = useAgentStore.getState().agents;
+    const analysis = analyzeAgentCleanup(agent, latestExtensions, latestAgents);
+    if (analysis.exclusive.length > 0 || analysis.shared.length > 0) {
+      setPendingDisable({ agent, analysis });
+      return;
+    }
+    await setEnabled(agent, false);
+  };
 
   useEffect(() => {
     const scrollTo = searchParams.get("scrollTo");
@@ -407,7 +446,7 @@ export default function SettingsPage() {
                       type="button"
                       disabled={locked}
                       title={locked ? t("agentPaths.lockedHint") : undefined}
-                      onClick={() => setEnabled(agent, !isEnabled)}
+                      onClick={() => handleToggleAgentEnabled(agent, isEnabled)}
                       className={clsx(
                         "shrink-0 w-16 text-center rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
                         isEnabled
@@ -903,6 +942,21 @@ export default function SettingsPage() {
           </footer>
         </div>
       </div>
+
+      {pendingDisable && (
+        <DisableAgentDialog
+          agentName={pendingDisable.agent}
+          analysis={pendingDisable.analysis}
+          onDisableOnly={async () => {
+            await setEnabled(pendingDisable.agent, false);
+          }}
+          onDisableAfterCleanup={async () => {
+            await api.setAgentEnabled(pendingDisable.agent, false);
+            await fetchAgents();
+          }}
+          onClose={() => setPendingDisable(null)}
+        />
+      )}
     </div>
   );
 }

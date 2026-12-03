@@ -78,6 +78,27 @@
     "checkForUpdates": "檢查更新",
     "upToDate": "已是最新版本"
   },
+  "disableAgent": {
+    "title": "停用 {{agent}}？",
+    "subtitle": "停用只會在 HarnessKit 中隱藏此代理，除非你選擇一併解除安裝，否則不會刪除磁碟檔案。",
+    "exclusiveHeading_one": "有 {{count}} 個擴充僅安裝在 {{agent}} 上：",
+    "exclusiveHeading_other": "有 {{count}} 個擴充僅安裝在 {{agent}} 上：",
+    "exclusiveHint": "你可以現在解除安裝這些僅屬於該代理的檔案，或將它們保留在磁碟上。",
+    "noExclusive": "{{agent}} 在磁碟上沒有獨佔的擴充。",
+    "sharedNoteWithAgents_one": "{{count}} 個擴充與 {{agents}} 共用（例如透過共用 skill 目錄），將保持不動。",
+    "sharedNoteWithAgents_other": "{{count}} 個擴充與 {{agents}} 共用（例如透過共用 skill 目錄），將保持不動。",
+    "sharedNoteGeneric_one": "{{count}} 個共用或 CLI 擴充將保持不動。",
+    "sharedNoteGeneric_other": "{{count}} 個共用或 CLI 擴充將保持不動。",
+    "vendorNote_one": "{{count}} 個 {{agent}} 內建擴充將保持不動。",
+    "vendorNote_other": "{{count}} 個 {{agent}} 內建擴充將保持不動。",
+    "removingProgress": "正在移除 {{done}}/{{total}}…",
+    "disableOnly": "僅停用",
+    "disableConfirm": "停用 {{agent}}",
+    "disableAndUninstall": "停用並解除安裝（{{count}}）",
+    "removedToast_one": "已停用 {{agent}} 並解除安裝 {{count}} 個擴充",
+    "removedToast_other": "已停用 {{agent}} 並解除安裝 {{count}} 個擴充",
+    "partialToast": "已停用 {{agent}}。已解除安裝 {{removed}} 個，{{failed}} 個失敗。"
+  },
   "footer": {
     "tagline": "One home for every agent",
     "github": "GitHub"

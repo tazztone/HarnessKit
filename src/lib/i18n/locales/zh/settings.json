@@ -78,6 +78,27 @@
     "checkForUpdates": "检查更新",
     "upToDate": "已是最新版本"
   },
+  "disableAgent": {
+    "title": "禁用 {{agent}}？",
+    "subtitle": "禁用只会在 HarnessKit 中隐藏此智能体，除非你选择一并卸载，否则不会删除磁盘文件。",
+    "exclusiveHeading_one": "有 {{count}} 个扩展仅安装在 {{agent}} 上：",
+    "exclusiveHeading_other": "有 {{count}} 个扩展仅安装在 {{agent}} 上：",
+    "exclusiveHint": "你可以现在卸载这些仅属于该智能体的文件，或将它们保留在磁盘上。",
+    "noExclusive": "{{agent}} 在磁盘上没有独占的扩展。",
+    "sharedNoteWithAgents_one": "{{count}} 个扩展与 {{agents}} 共享（例如通过共享 skill 目录），将保持不动。",
+    "sharedNoteWithAgents_other": "{{count}} 个扩展与 {{agents}} 共享（例如通过共享 skill 目录），将保持不动。",
+    "sharedNoteGeneric_one": "{{count}} 个共享或 CLI 扩展将保持不动。",
+    "sharedNoteGeneric_other": "{{count}} 个共享或 CLI 扩展将保持不动。",
+    "vendorNote_one": "{{count}} 个 {{agent}} 自带的内建扩展将保持不动。",
+    "vendorNote_other": "{{count}} 个 {{agent}} 自带的内建扩展将保持不动。",
+    "removingProgress": "正在移除 {{done}}/{{total}}…",
+    "disableOnly": "仅禁用",
+    "disableConfirm": "禁用 {{agent}}",
+    "disableAndUninstall": "禁用并卸载 ({{count}})",
+    "removedToast_one": "已禁用 {{agent}} 并卸载 {{count}} 个扩展",
+    "removedToast_other": "已禁用 {{agent}} 并卸载 {{count}} 个扩展",
+    "partialToast": "已禁用 {{agent}}。已卸载 {{removed}} 个，{{failed}} 个失败。"
+  },
   "footer": {
     "tagline": "One home for every agent",
     "github": "GitHub"

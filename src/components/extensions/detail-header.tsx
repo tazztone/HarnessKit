@@ -1,4 +1,4 @@
-import { ArrowDownCircle, Loader2, Shield, X } from "lucide-react";
+import { ArrowDownCircle, Loader2, Shield, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -12,6 +12,9 @@ interface DetailHeaderProps {
   group: GroupedExtension;
   updateStatuses: Map<string, UpdateStatus>;
   updateExtension: (id: string) => Promise<boolean>;
+  onDelete?: () => void;
+  deleteDisabled?: boolean;
+  deleteDisabledTip?: string;
   onClose: () => void;
 }
 
@@ -19,6 +22,9 @@ export function DetailHeader({
   group,
   updateStatuses,
   updateExtension,
+  onDelete,
+  deleteDisabled = false,
+  deleteDisabledTip,
   onClose,
 }: DetailHeaderProps) {
   const { t } = useTranslation("extensions");
@@ -92,13 +98,30 @@ export function DetailHeader({
           })()}
         </div>
       </div>
-      <button
-        onClick={onClose}
-        aria-label={t("header.close")}
-        className="shrink-0 rounded-lg p-2.5 text-muted-foreground hover:text-foreground"
-      >
-        <X size={18} />
-      </button>
+      <div className="flex shrink-0 items-center gap-0.5">
+        {onDelete && (
+          <button
+            type="button"
+            onClick={onDelete}
+            disabled={deleteDisabled}
+            aria-disabled={deleteDisabled}
+            aria-label={t("detail.deleteButton")}
+            title={
+              deleteDisabled ? deleteDisabledTip : t("header.deleteTooltip")
+            }
+            className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+          >
+            <Trash2 size={16} />
+          </button>
+        )}
+        <button
+          onClick={onClose}
+          aria-label={t("header.close")}
+          className="shrink-0 rounded-lg p-2 text-muted-foreground hover:text-foreground"
+        >
+          <X size={18} />
+        </button>
+      </div>
     </div>
   );
 }
