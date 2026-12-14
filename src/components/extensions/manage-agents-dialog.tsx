@@ -300,12 +300,15 @@ export function ManageAgentsDialog({
       }
       await installPairs(snapInstall.pairs, target, {
         hermesCategory,
-        onResult: (pair, error) =>
+        onResult: (pair, outcome) =>
           setRun(
             (r) =>
               r && {
                 ...r,
-                results: [...r.results, { kind: "install", pair, error }],
+                results: [
+                  ...r.results,
+                  { kind: "install", pair, error: outcome.error },
+                ],
               },
           ),
         shouldStop: () => stopRef.current,

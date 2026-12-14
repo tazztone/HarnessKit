@@ -22,8 +22,10 @@ pub async fn list_repositories(State(state): State<WebState>) -> Result<Vec<Repo
 }
 
 pub async fn detect_repositories(State(state): State<WebState>) -> Result<usize> {
-    blocking(move || repositories::detect_repositories(&state.store, &repositories::cache_root()))
-        .await
+    blocking(move || {
+        repositories::detect_repositories(&state.store, &repositories::cache_root_at(&state.home))
+    })
+    .await
 }
 
 pub async fn add_repository(
@@ -31,7 +33,11 @@ pub async fn add_repository(
     Json(body): Json<UrlBody>,
 ) -> Result<String> {
     blocking(move || {
-        repositories::add_repository(&state.store, &repositories::cache_root(), &body.url)
+        repositories::add_repository(
+            &state.store,
+            &repositories::cache_root_at(&state.home),
+            &body.url,
+        )
     })
     .await
 }
@@ -41,7 +47,11 @@ pub async fn sync_repository(
     Json(body): Json<IdBody>,
 ) -> Result<()> {
     blocking(move || {
-        repositories::sync_repository(&state.store, &repositories::cache_root(), &body.id)
+        repositories::sync_repository(
+            &state.store,
+            &repositories::cache_root_at(&state.home),
+            &body.id,
+        )
     })
     .await
 }
@@ -51,7 +61,11 @@ pub async fn delete_repository(
     Json(body): Json<IdBody>,
 ) -> Result<()> {
     blocking(move || {
-        repositories::delete_repository(&state.store, &repositories::cache_root(), &body.id)
+        repositories::delete_repository(
+            &state.store,
+            &repositories::cache_root_at(&state.home),
+            &body.id,
+        )
     })
     .await
 }
@@ -83,7 +97,7 @@ pub async fn get_repository_item_content(
     blocking(move || {
         repositories::item_content(
             &state.store,
-            &repositories::cache_root(),
+            &repositories::cache_root_at(&state.home),
             &body.repo_id,
             &body.item_id,
         )
@@ -99,7 +113,7 @@ pub async fn install_repository_item(
         repositories::install_item(
             &state.store,
             &state.adapters,
-            &repositories::cache_root(),
+            &repositories::cache_root_at(&state.home),
             &body.req,
         )
     })
