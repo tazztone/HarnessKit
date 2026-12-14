@@ -402,6 +402,7 @@ export const AGENT_ORDER = [
   "omp",
   "dsh",
   "grok",
+  "qoder",
   "qoder-cn",
   "openclaw",
   "penguin",
@@ -434,6 +435,7 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   omp: "Oh My Pi",
   dsh: "DeepSeek",
   grok: "Grok Build",
+  qoder: "Qoder",
   "qoder-cn": "Qoder CN",
   openclaw: "OpenClaw",
   penguin: "Penguin",
@@ -501,6 +503,14 @@ export interface InstallResult {
   name: string;
   was_update: boolean;
   skipped?: boolean;
+}
+
+/** What a cross-agent install deployed. */
+export interface AgentInstall {
+  name: string;
+  /** A hook matcher part of which was not rewritten in the target agent's
+   *  tool names. */
+  matcher_copied_as_written: string | null;
 }
 
 export interface ToggleOutcome {

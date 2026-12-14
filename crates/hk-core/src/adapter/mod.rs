@@ -8,13 +8,14 @@ pub mod gemini;
 pub mod grok;
 pub mod hermes;
 pub mod hook_events;
+pub mod hook_tools;
 pub mod kiro;
 pub mod omp;
 pub mod openclaw;
 pub mod opencode;
 pub mod penguin;
 pub mod pi;
-pub mod qoder_cn;
+pub mod qoder;
 pub mod windsurf;
 
 use crate::models::ConfigScope;
@@ -304,21 +305,62 @@ pub(crate) fn read_ts_extensions(dir: &Path) -> Vec<PluginEntry> {
     entries
 }
 
+/// What a hook runs when it fires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookKind {
+    /// A shell command.
+    Command,
+    /// A prompt the agent has a model evaluate (`"type": "prompt"`).
+    Prompt,
+    /// A prompt handed to a subagent that can use tools (`"type": "agent"`).
+    Agent,
+}
+
+impl HookKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Prompt => "prompt",
+            Self::Agent => "agent",
+        }
+    }
+}
+
 /// Represents a hook entry parsed from an agent's config
 #[derive(Debug, Clone)]
 pub struct HookEntry {
     pub event: String,
     pub matcher: Option<String>,
+    /// The shell command, or the prompt text of a prompt or agent hook.
     pub command: String,
+    pub kind: HookKind,
     /// On-disk enable state. Only agents with a native per-hook flag (Kiro's
     /// `enabled`) ever report `false`; formats without one are always `true`.
     pub enabled: bool,
 }
 
+/// What one hook handler runs: a bare command string, `{"command": ...}`, or
+/// a prompt or agent hook `{"prompt": ...}`.
+pub(crate) fn hook_handler(handler: &serde_json::Value) -> Option<(&str, HookKind)> {
+    handler
+        .as_str()
+        .or_else(|| handler.get("command").and_then(|v| v.as_str()))
+        .map(|command| (command, HookKind::Command))
+        .or_else(|| {
+            handler
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .map(
+                    |prompt| match handler.get("type").and_then(|v| v.as_str()) {
+                        Some("agent") => (prompt, HookKind::Agent),
+                        _ => (prompt, HookKind::Prompt),
+                    },
+                )
+        })
+}
+
 /// Read the `hooks` object of a Claude-shaped settings file:
-/// `{"hooks": {"Event": [{"matcher": "...", "hooks": [<hook>]}]}}`, where a
-/// hook is a bare command string, `{"command": ...}`, or a prompt/agent hook
-/// `{"prompt": ...}`. Shared by Claude Code and Qoder CN.
+/// `{"hooks": {"Event": [{"matcher": "...", "hooks": [<handler>]}]}}`.
 pub(crate) fn read_claude_like_hooks(path: &Path) -> Vec<HookEntry> {
     let Some(settings) = std::fs::read_to_string(path)
         .ok()
@@ -344,15 +386,12 @@ pub(crate) fn read_claude_like_hooks(path: &Path) -> Vec<HookEntry> {
                 continue;
             };
             for cmd in cmds {
-                let command = cmd
-                    .as_str()
-                    .or_else(|| cmd.get("command").and_then(|v| v.as_str()))
-                    .or_else(|| cmd.get("prompt").and_then(|v| v.as_str()));
-                if let Some(command) = command {
+                if let Some((command, kind)) = hook_handler(cmd) {
                     entries.push(HookEntry {
                         event: event.clone(),
                         matcher: matcher.clone(),
                         command: command.to_string(),
+                        kind,
                         enabled: true,
                     });
                 }
@@ -724,6 +763,18 @@ pub trait AgentAdapter: Send + Sync {
         true
     }
 
+    /// Whether the agent runs hooks of this kind. `install_to_agent` refuses
+    /// a kind the agent does not run, since writing a prompt as a command
+    /// would have the agent execute the prompt text.
+    fn supports_hook_kind(&self, kind: HookKind) -> bool {
+        kind == HookKind::Command
+    }
+
+    /// The tool names this agent's matchers on `event` are written in.
+    fn hook_tool_names(&self, _event: &str) -> hook_tools::ToolNames {
+        hook_tools::ToolNames::Claude
+    }
+
     /// Translate a hook event name from any agent's convention to this agent's convention.
     /// Returns None if the event has no equivalent in this agent.
     /// Mappings are centralized in `hook_events.rs`.
@@ -1022,7 +1073,10 @@ pub fn all_adapters() -> Vec<Box<dyn AgentAdapter>> {
         Box::new(omp::OmpAdapter::new()),
         Box::new(dsh::DshAdapter::new()),
         Box::new(grok::GrokAdapter::new()),
-        Box::new(qoder_cn::QoderCnAdapter::new()),
+        Box::new(qoder::QoderAdapter::for_edition(
+            qoder::QoderEdition::International,
+        )),
+        Box::new(qoder::QoderAdapter::for_edition(qoder::QoderEdition::China)),
         Box::new(openclaw::OpenClawAdapter::new()),
         Box::new(penguin::PenguinAdapter::new()),
         Box::new(pi::PiAdapter::new()),
@@ -1109,9 +1163,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_adapters_returns_seventeen() {
+    fn test_all_adapters_returns_eighteen() {
         let adapters = all_adapters();
-        assert_eq!(adapters.len(), 17);
+        assert_eq!(adapters.len(), 18);
         let names: Vec<&str> = adapters.iter().map(|a| a.name()).collect();
         assert_eq!(
             names,
@@ -1129,6 +1183,7 @@ mod tests {
                 "omp",
                 "dsh",
                 "grok",
+                "qoder",
                 "qoder-cn",
                 "openclaw",
                 "penguin",
@@ -1173,7 +1228,7 @@ mod tests {
         for a in &adapters {
             let expected = matches!(
                 a.name(),
-                "hermes" | "kiro" | "omp" | "dsh" | "grok" | "openclaw" | "pi"
+                "hermes" | "kiro" | "omp" | "dsh" | "grok" | "openclaw" | "pi" | "codex"
             );
             assert_eq!(
                 a.supports_native_mcp_toggle(),
@@ -1223,6 +1278,7 @@ mod tests {
             ("hermes", false, false, false, true, true), // global-only (hermes-agent#4667)
             ("dsh", true, false, false, false, true), // MCP is cordis-layer only; no own hook format
             ("grok", true, true, true, true, true),
+            ("qoder", true, false, true, true, true), // project MCP merge pending
             ("qoder-cn", true, false, true, true, true), // project MCP merge pending
             ("openclaw", false, false, false, false, true), // global-only: gateway state dir; hooks are JS handlers
             ("penguin", false, false, false, false, true), // read-only discovery; no hook format, like dsh
@@ -1378,7 +1434,8 @@ mod tests {
             ("omp", ".omp/skills"),
             ("dsh", ".dsh/skills"),
             ("grok", ".grok/skills"),
-            ("qoder-cn", ".agents/skills"), // Universal standard alias, confirmed in app.asar
+            ("qoder", ".agents/skills"), // Universal standard alias, confirmed in app.asar
+            ("qoder-cn", ".agents/skills"), // same
             ("pi", ".pi/skills"),
             // hermes is global-only — no project skill dir (hermes-agent#4667).
         ]

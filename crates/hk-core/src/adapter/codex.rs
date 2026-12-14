@@ -61,11 +61,6 @@ impl CodexAdapter {
         Self { home }
     }
 
-    fn parse_json(path: &Path) -> Option<serde_json::Value> {
-        let content = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&content).ok()
-    }
-
     /// Resolved doc filename fallback list, in the order Codex itself searches.
     /// Reads `project_doc_fallback_filenames` from `~/.codex/config.toml` if
     /// the user has overridden the default; falls back to the built-in list
@@ -280,11 +275,21 @@ impl AgentAdapter for CodexAdapter {
                     transport,
                     url,
                     headers: toml_string_map(table, "http_headers"),
-                    // Codex's TOML schema has no agent-native disable concept.
-                    enabled: true,
+                    // `enabled = false` is Codex's own off switch; absent means on.
+                    // https://developers.openai.com/codex/mcp
+                    enabled: table
+                        .and_then(|t| t.get("enabled"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true),
                 }
             })
             .collect()
+    }
+
+    fn supports_native_mcp_toggle(&self) -> bool {
+        // `enabled = false` in `[mcp_servers.<name>]`, flipped in place by
+        // deployer::set_codex_mcp_enabled so `env` etc. stay in config.toml.
+        true
     }
 
     fn remote_mcp_schema(&self) -> RemoteMcpSchema {
@@ -300,51 +305,7 @@ impl AgentAdapter for CodexAdapter {
     }
 
     fn read_hooks_from(&self, path: &Path) -> Vec<HookEntry> {
-        let Some(config) = Self::parse_json(path) else {
-            return vec![];
-        };
-        let Some(hooks) = config.get("hooks").and_then(|v| v.as_object()) else {
-            return vec![];
-        };
-        let mut entries = Vec::new();
-        for (event, hook_list) in hooks {
-            let Some(arr) = hook_list.as_array() else {
-                continue;
-            };
-            for hook in arr {
-                let matcher = hook
-                    .get("matcher")
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
-                if let Some(cmds) = hook.get("hooks").and_then(|v| v.as_array()) {
-                    for cmd in cmds {
-                        // String format: "echo test"
-                        let cmd_str = if let Some(s) = cmd.as_str() {
-                            Some(s.to_string())
-                        }
-                        // Object format: {"type": "command", "command": "echo test"}
-                        else if let Some(s) = cmd.get("command").and_then(|v| v.as_str()) {
-                            Some(s.to_string())
-                        }
-                        // Prompt/agent hook: {"type": "prompt", "prompt": "..."}
-                        else {
-                            cmd.get("prompt")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string())
-                        };
-                        if let Some(command) = cmd_str {
-                            entries.push(HookEntry {
-                                event: event.clone(),
-                                matcher: matcher.clone(),
-                                command,
-                                enabled: true,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        entries
+        super::read_claude_like_hooks(path)
     }
 
     fn read_plugins(&self) -> Vec<PluginEntry> {
@@ -480,6 +441,39 @@ args = ["-y", "srv"]
         assert_eq!(figma.headers["X-Figma-Region"], "us-east-1");
         let fs_entry = servers.iter().find(|s| s.name == "fs").unwrap();
         assert_eq!(fs_entry.transport, McpTransport::Stdio);
+    }
+
+    #[test]
+    fn read_mcp_servers_reads_native_enabled_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config.toml");
+        fs::write(
+            &config,
+            r#"
+[mcp_servers.off]
+command = "x"
+enabled = false
+
+[mcp_servers.off.env]
+TOKEN = "secret"
+
+[mcp_servers.on]
+command = "y"
+enabled = true
+
+[mcp_servers.default]
+command = "z"
+"#,
+        )
+        .unwrap();
+        let adapter = CodexAdapter::with_home(tmp.path().to_path_buf());
+        let servers = adapter.read_mcp_servers_from(&config);
+        let enabled = |n: &str| servers.iter().find(|s| s.name == n).unwrap().enabled;
+        assert!(!enabled("off"));
+        assert!(enabled("on"));
+        assert!(enabled("default"));
+        let off = servers.iter().find(|s| s.name == "off").unwrap();
+        assert_eq!(off.env["TOKEN"], "secret");
     }
 
     /// Helper: create a plugin version directory with a manifest

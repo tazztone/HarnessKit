@@ -142,6 +142,9 @@ impl AgentAdapter for ClaudeAdapter {
         RemoteMcpSchema::TypeAndUrl
     }
 
+    fn supports_hook_kind(&self, _kind: super::HookKind) -> bool {
+        true
+    }
     fn translate_hook_event(&self, event: &str) -> Option<String> {
         super::hook_events::to_claude(event)
     }
@@ -445,8 +448,7 @@ impl ClaudeAdapter {
             let install_path = install
                 .get("installPath")
                 .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .and_then(|p| p.parent().map(PathBuf::from)); // strip version component
+                .map(PathBuf::from);
 
             let installed_at = install
                 .get("installedAt")

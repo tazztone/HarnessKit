@@ -19,7 +19,14 @@ use std::path::{Path, PathBuf};
 
 /// `~/.harnesskit/repos`, the directory holding every repository's checkout.
 pub fn cache_root() -> PathBuf {
-    crate::home_dir().join(".harnesskit").join("repos")
+    cache_root_at(&crate::home_dir())
+}
+
+/// The cache root under an explicit home directory: the web handlers pass
+/// their configured home so tests inject a fixture directory instead of
+/// reading the developer's real checkout cache.
+pub fn cache_root_at(home: &Path) -> PathBuf {
+    home.join(".harnesskit").join("repos")
 }
 
 /// Identity of a repository URL: `host/path`, lowercased and without userinfo

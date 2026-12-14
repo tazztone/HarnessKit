@@ -20,7 +20,7 @@ export const AGENT_REFERENCE_ZH: Readonly<Record<string, Sentences>> = {
     ],
   },
   codex: {
-    nativeDisable: {},
+    nativeDisable: { mcp: "为该 server 设置 `enabled = false`。" },
     notes: [
       "只有 Codex 的全局 skill 安装在共享的 `~/.agents/skills/` 文件夹中。",
       "若 `config.toml` 设置了 `project_doc_fallback_filenames`，HarnessKit 会改为按这些文件名查找，不再使用上面 4 个规则文件名。",
@@ -97,12 +97,21 @@ export const AGENT_REFERENCE_ZH: Readonly<Record<string, Sentences>> = {
       "`GROK_HOME` 可以更改主目录的位置。",
     ],
   },
+  qoder: {
+    nativeDisable: {},
+    notes: [
+      "HarnessKit 把项目 skill 安装到共享的 `<project>/.agents/skills/` 文件夹，该文件夹也列在 Codex、Antigravity、Qoder CN 和 Pi 下。你自行放入 `<project>/.qoder/skills/` 的 skill 不会列出。",
+      "HarnessKit 不管理 Qoder 的项目级 MCP server。",
+      "`QODER_CONFIG_DIR` 可以更改用户配置目录的位置；共享的 `~/.agents/skills/` 和项目路径保持不变。",
+      "HarnessKit 不读取 Qoder 自带的 `skills.disabled` 列表（位于 `settings.json` 中），因此在那里禁用的 skill 仍显示为已启用。",
+    ],
+  },
   "qoder-cn": {
     nativeDisable: {},
     notes: [
-      "HarnessKit 把项目 skill 安装到共享的 `<project>/.agents/skills/` 文件夹，该文件夹也列在 Codex、Antigravity 和 Pi 下。你自行放入 `<project>/.qoder/skills/` 的 skill 不会列出。",
+      "HarnessKit 把项目 skill 安装到共享的 `<project>/.agents/skills/` 文件夹，该文件夹也列在 Codex、Antigravity、Qoder 和 Pi 下。你自行放入 `<project>/.qoder/skills/` 的 skill 不会列出。",
       "HarnessKit 不管理 Qoder CN 的项目级 MCP server。",
-      "HarnessKit 不读取 `QODERCN_CONFIG_DIR`，只在 `~/.qoder-cn/` 中查找 Qoder CN。",
+      "`QODERCN_CONFIG_DIR` 可以更改用户配置目录的位置；共享的 `~/.agents/skills/` 和项目路径保持不变。",
       "HarnessKit 不读取 Qoder CN 自带的 `skills.disabled` 列表（位于 `settings.json` 中），因此在那里禁用的 skill 仍显示为已启用。",
     ],
   },

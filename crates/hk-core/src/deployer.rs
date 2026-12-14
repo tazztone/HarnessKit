@@ -1,10 +1,12 @@
 use crate::HkError;
 use crate::adapter::{
-    HookEntry, HookFormat, McpFormat, McpServerEntry, McpTransport, RemoteMcpSchema,
+    HookEntry, HookFormat, HookKind, McpFormat, McpServerEntry, McpTransport, RemoteMcpSchema,
+    hook_handler,
 };
 use fs2::FileExt;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
+use toml_edit::{DocumentMut, Item, TableLike};
 
 pub fn deploy_skill(source_path: &Path, target_skill_dir: &Path) -> Result<String, HkError> {
     std::fs::create_dir_all(target_skill_dir)?;
@@ -330,122 +332,76 @@ fn deploy_mcp_server_json(
     })
 }
 
-/// TOML-based MCP deploy (Codex: ~/.codex/config.toml with [mcp_servers.<name>]).
-fn deploy_mcp_server_toml(config_path: &Path, entry: &McpServerEntry) -> Result<(), HkError> {
-    // Build server entry table. Remote entries use url/http_headers
-    // (Codex's Streamable HTTP schema); stdio entries use command/args/env.
-    // Dispatch on transport (like the JSON writers); validation guarantees
-    // remote entries carry a url by the time a writer runs.
-    let mut server_table = toml::Table::new();
+/// The keys of a `[mcp_servers.<name>]` entry that an install writes. An
+/// install replaces these and leaves every other key of an existing entry
+/// (timeouts, `cwd`, oauth, ...) and its comments where they are.
+const CODEX_MCP_KEYS: &[&str] = &["command", "args", "env", "url", "http_headers"];
+/// `urlTemplate`/`url_template` are deserialize-only aliases of `url`
+/// upstream; one left beside a written `url` would be a duplicate-field error
+/// that makes Grok drop the whole entry.
+const GROK_MCP_KEYS: &[&str] = &[
+    "command",
+    "args",
+    "env",
+    "url",
+    "urlTemplate",
+    "url_template",
+    "type",
+    "headers",
+];
+
+fn toml_string_table<'a>(pairs: impl IntoIterator<Item = (&'a String, &'a String)>) -> toml::Value {
+    toml::Value::Table(
+        pairs
+            .into_iter()
+            .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
+            .collect(),
+    )
+}
+
+/// The transport fields of an entry: `url` and headers under `headers_key`
+/// for a remote server, `command`/`args`/`env` for a stdio one. Validation
+/// guarantees a remote entry carries a url by the time a writer runs.
+fn toml_mcp_fields(entry: &McpServerEntry, headers_key: &str) -> toml::Table {
+    let mut fields = toml::Table::new();
     if entry.transport != McpTransport::Stdio {
         let url = entry.url.clone().unwrap_or_default();
-        server_table.insert("url".into(), toml::Value::String(url));
+        fields.insert("url".into(), toml::Value::String(url));
         if !entry.headers.is_empty() {
-            let mut headers_table = toml::Table::new();
-            for (k, v) in &entry.headers {
-                headers_table.insert(k.clone(), toml::Value::String(v.clone()));
-            }
-            server_table.insert("http_headers".into(), toml::Value::Table(headers_table));
+            fields.insert(headers_key.into(), toml_string_table(&entry.headers));
         }
     } else {
-        server_table.insert("command".into(), toml::Value::String(entry.command.clone()));
+        fields.insert("command".into(), toml::Value::String(entry.command.clone()));
         if !entry.args.is_empty() {
-            server_table.insert(
-                "args".into(),
-                toml::Value::Array(
-                    entry
-                        .args
-                        .iter()
-                        .map(|a| toml::Value::String(a.clone()))
-                        .collect(),
-                ),
-            );
+            let args = entry.args.iter().cloned().map(toml::Value::String);
+            fields.insert("args".into(), toml::Value::Array(args.collect()));
         }
         if !entry.env.is_empty() {
-            let mut env_table = toml::Table::new();
-            for (k, v) in &entry.env {
-                env_table.insert(k.clone(), toml::Value::String(v.clone()));
-            }
-            server_table.insert("env".into(), toml::Value::Table(env_table));
+            fields.insert("env".into(), toml_string_table(&entry.env));
         }
     }
+    fields
+}
 
-    upsert_mcp_server_toml(config_path, &entry.name, toml::Value::Table(server_table))
+/// TOML-based MCP deploy (Codex: ~/.codex/config.toml with [mcp_servers.<name>]).
+/// Remote entries use Codex's Streamable HTTP schema (`url`/`http_headers`).
+/// An entry the user switched off (`enabled = false`) stays off.
+fn deploy_mcp_server_toml(config_path: &Path, entry: &McpServerEntry) -> Result<(), HkError> {
+    let fields = toml_mcp_fields(entry, "http_headers");
+    upsert_mcp_server_toml(config_path, &entry.name, fields, CODEX_MCP_KEYS)
 }
 
 /// Grok Build MCP deploy: `[mcp_servers.<name>]` with `headers` (not Codex
-/// `http_headers`) and optional `type = "sse"`. Extra Grok keys on an
-/// existing entry (`cwd`, timeouts, oauth, …) are kept. A newly written
-/// server is removed from `disabled_mcp_servers` so it starts enabled.
+/// `http_headers`) and optional `type = "sse"`. A newly written server is
+/// enabled and removed from `disabled_mcp_servers`.
 fn deploy_mcp_server_grok_toml(config_path: &Path, entry: &McpServerEntry) -> Result<(), HkError> {
-    let existing = read_toml_table(config_path)?;
-    let safe_name = sanitize_mcp_name(&entry.name);
-    let mut server_table = existing
-        .get("mcp_servers")
-        .and_then(|v| v.as_table())
-        .and_then(|t| t.get(&safe_name).or_else(|| t.get(&entry.name)))
-        .and_then(|v| v.as_table())
-        .cloned()
-        .unwrap_or_default();
-
-    if entry.transport != McpTransport::Stdio {
-        let url = entry.url.clone().unwrap_or_default();
-        server_table.insert("url".into(), toml::Value::String(url));
-        // `urlTemplate`/`url_template` are deserialize-only aliases of `url`
-        // upstream; leaving one beside the `url` we just wrote would be a
-        // duplicate-field error that makes Grok drop the whole entry.
-        server_table.remove("urlTemplate");
-        server_table.remove("url_template");
-        server_table.remove("command");
-        server_table.remove("args");
-        server_table.remove("env");
-        if entry.transport == McpTransport::Sse {
-            server_table.insert("type".into(), toml::Value::String("sse".into()));
-        } else {
-            server_table.remove("type");
-        }
-        if entry.headers.is_empty() {
-            server_table.remove("headers");
-        } else {
-            let mut headers_table = toml::Table::new();
-            for (k, v) in &entry.headers {
-                headers_table.insert(k.clone(), toml::Value::String(v.clone()));
-            }
-            server_table.insert("headers".into(), toml::Value::Table(headers_table));
-        }
-    } else {
-        server_table.remove("url");
-        server_table.remove("urlTemplate");
-        server_table.remove("url_template");
-        server_table.remove("type");
-        server_table.remove("headers");
-        server_table.insert("command".into(), toml::Value::String(entry.command.clone()));
-        if entry.args.is_empty() {
-            server_table.remove("args");
-        } else {
-            server_table.insert(
-                "args".into(),
-                toml::Value::Array(
-                    entry
-                        .args
-                        .iter()
-                        .map(|a| toml::Value::String(a.clone()))
-                        .collect(),
-                ),
-            );
-        }
-        if entry.env.is_empty() {
-            server_table.remove("env");
-        } else {
-            let mut env_table = toml::Table::new();
-            for (k, v) in &entry.env {
-                env_table.insert(k.clone(), toml::Value::String(v.clone()));
-            }
-            server_table.insert("env".into(), toml::Value::Table(env_table));
-        }
+    let mut fields = toml_mcp_fields(entry, "headers");
+    if entry.transport == McpTransport::Sse {
+        fields.insert("type".into(), toml::Value::String("sse".into()));
     }
-    server_table.insert("enabled".into(), toml::Value::Boolean(true));
-    upsert_mcp_server_toml(config_path, &entry.name, toml::Value::Table(server_table))?;
+    fields.insert("enabled".into(), toml::Value::Boolean(true));
+    upsert_mcp_server_toml(config_path, &entry.name, fields, GROK_MCP_KEYS)?;
+    let safe_name = sanitize_mcp_name(&entry.name);
     modify_toml_table(config_path, |table| {
         remove_string_from_array(table, "disabled_mcp_servers", &entry.name);
         remove_string_from_array(table, "disabled_mcp_servers", &safe_name);
@@ -453,56 +409,68 @@ fn deploy_mcp_server_grok_toml(config_path: &Path, entry: &McpServerEntry) -> Re
     })
 }
 
-/// Insert/replace `[mcp_servers.<name>]` in a TOML config, preserving the
-/// rest of the file. Shared by deploy (freshly built table) and restore
-/// (snapshot transcoded wholesale).
+/// Write `fields` into `[mcp_servers.<name>]`, creating the entry when it is
+/// missing. Of an existing entry only `owned_keys` are replaced. Shared by
+/// deploy (freshly built fields) and restore (snapshot transcoded wholesale).
 ///
-/// Codex requires names to match ^[a-zA-Z0-9_-]+$; sanitize before inserting.
-/// The original name is stored as `_hk_name` so the scanner can recover it
-/// for consistent grouping with other agents that use the unsanitized name.
+/// Codex requires names to match ^[a-zA-Z0-9_-]+$; a new entry is stored under
+/// the sanitized name, with the original as `_hk_name` so the scanner can
+/// recover it for consistent grouping with agents that use it unsanitized.
 fn upsert_mcp_server_toml(
     config_path: &Path,
     name: &str,
-    mut server_val: toml::Value,
+    mut fields: toml::Table,
+    owned_keys: &[&str],
 ) -> Result<(), HkError> {
-    let parent = config_path
-        .parent()
-        .ok_or_else(|| HkError::Validation("Invalid config path".into()))?;
-    std::fs::create_dir_all(parent)?;
+    modify_toml_table(config_path, |doc| {
+        let servers = toml_child_table(doc, "mcp_servers")?;
+        let key = if servers.contains_key(name) {
+            name.to_string()
+        } else {
+            sanitize_mcp_name(name)
+        };
+        if key != name {
+            fields.insert("_hk_name".into(), toml::Value::String(name.to_string()));
+        }
+        // Something other than a table under the name cannot be merged into.
+        if servers.get(&key).is_some_and(|old| !old.is_table_like()) {
+            servers.remove(&key);
+        }
+        let entry = toml_child_table(servers, &key)?;
+        for stale in owned_keys.iter().filter(|key| !fields.contains_key(**key)) {
+            entry.remove(stale);
+        }
+        for (field, value) in &fields {
+            match value {
+                toml::Value::Table(child) => sync_toml_table(entry, field, child),
+                other => set_toml_value(entry, field, toml_edit_value(other)),
+            }
+        }
+        Ok(())
+    })
+}
 
-    // Read existing TOML or start fresh
-    let existing = std::fs::read_to_string(config_path).unwrap_or_default();
-    let mut doc: toml::Table = if existing.is_empty() {
-        toml::Table::new()
-    } else {
-        existing
-            .parse::<toml::Table>()
-            .map_err(|e| HkError::ConfigCorrupted(format!("Failed to parse TOML config: {e}")))?
+/// Make the table at `key` hold exactly `source`. An existing table is
+/// updated key by key, so a comment trailing a key that stays survives.
+fn sync_toml_table(parent: &mut dyn TableLike, key: &str, source: &toml::Table) {
+    let Some(target) = parent.get_mut(key).and_then(Item::as_table_like_mut) else {
+        parent.insert(key, Item::Table(toml_edit_table(source)));
+        return;
     };
-
-    // Get or create [mcp_servers] table
-    let mcp_servers = doc
-        .entry("mcp_servers")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| HkError::ConfigCorrupted("mcp_servers is not a table".into()))?;
-
-    let safe_name = sanitize_mcp_name(name);
-    if safe_name != name {
-        server_val
-            .as_table_mut()
-            .ok_or_else(|| HkError::ConfigCorrupted("MCP server entry is not a table".into()))?
-            .insert("_hk_name".into(), toml::Value::String(name.to_string()));
+    let stale: Vec<String> = target
+        .iter()
+        .map(|(existing, _)| existing.to_string())
+        .filter(|existing| !source.contains_key(existing))
+        .collect();
+    for existing in stale {
+        target.remove(&existing);
     }
-    mcp_servers.insert(safe_name, server_val);
-
-    // Write back atomically
-    atomic_write(
-        config_path,
-        &toml::to_string_pretty(&doc).map_err(|e| HkError::Internal(e.to_string()))?,
-    )?;
-
-    Ok(())
+    for (field, value) in source {
+        match value {
+            toml::Value::Table(child) => sync_toml_table(target, field, child),
+            other => set_toml_value(target, field, toml_edit_value(other)),
+        }
+    }
 }
 
 /// JSON-based MCP deploy for OpenCode (`~/.config/opencode/opencode.json[c]`).
@@ -734,25 +702,106 @@ fn read_toml_table(path: &Path) -> Result<toml::Table, HkError> {
         .map_err(|e| HkError::ConfigCorrupted(format!("Failed to parse TOML config: {e}")))
 }
 
+fn parse_toml_document(content: &str) -> Result<DocumentMut, HkError> {
+    content
+        .parse::<DocumentMut>()
+        .map_err(|e| HkError::ConfigCorrupted(format!("Failed to parse TOML config: {e}")))
+}
+
+/// `doc` as text, in the line endings of the `original` it was parsed from
+/// (the parser reads CRLF as LF).
+fn render_toml_document(doc: &DocumentMut, original: &str) -> String {
+    let text = doc.to_string();
+    if original.contains("\r\n") {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
+}
+
+/// Edit a TOML config in place. Everything `f` leaves alone is written back
+/// byte for byte: comments, blank lines and key order are the user's.
 fn modify_toml_table(
     path: &Path,
-    f: impl FnOnce(&mut toml::Table) -> Result<(), HkError>,
+    f: impl FnOnce(&mut toml_edit::Table) -> Result<(), HkError>,
 ) -> Result<(), HkError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut doc = read_toml_table(path)?;
-    f(&mut doc)?;
-    atomic_write(
-        path,
-        &toml::to_string_pretty(&doc).map_err(|e| HkError::Internal(e.to_string()))?,
-    )
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let mut doc = parse_toml_document(&content)?;
+    f(doc.as_table_mut())?;
+    atomic_write(path, &render_toml_document(&doc, &content))
 }
 
-fn toml_string_array(table: &toml::Table, key: &str) -> Vec<String> {
+/// The table at `key`, created when missing. A created table prints no
+/// header of its own while it only holds sub-tables.
+fn toml_child_table<'a>(
+    table: &'a mut dyn TableLike,
+    key: &str,
+) -> Result<&'a mut dyn TableLike, HkError> {
+    if !table.contains_key(key) {
+        let mut child = toml_edit::Table::new();
+        child.set_implicit(true);
+        // `insert`, not `entry`: an inline parent takes the child as an
+        // inline table, where `entry` would store a section it cannot print.
+        table.insert(key, Item::Table(child));
+    }
+    table
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| HkError::ConfigCorrupted(format!("{key} is not a table")))
+}
+
+/// Set `key` to `value`, keeping a comment that trails the value it replaces.
+fn set_toml_value(table: &mut dyn TableLike, key: &str, value: impl Into<toml_edit::Value>) {
+    let mut value = value.into();
+    if let Some(old) = table.get(key).and_then(Item::as_value) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    table.insert(key, Item::Value(value));
+}
+
+/// A `toml` table as a `toml_edit` one, sub-tables as `[a.b]` sections.
+fn toml_edit_table(source: &toml::Table) -> toml_edit::Table {
+    let mut table = toml_edit::Table::new();
+    for (key, value) in source {
+        let item = match value {
+            toml::Value::Table(child) => Item::Table(toml_edit_table(child)),
+            other => Item::Value(toml_edit_value(other)),
+        };
+        table.insert(key, item);
+    }
+    table
+}
+
+fn toml_edit_value(source: &toml::Value) -> toml_edit::Value {
+    match source {
+        toml::Value::String(text) => text.as_str().into(),
+        toml::Value::Integer(number) => (*number).into(),
+        toml::Value::Float(number) => (*number).into(),
+        toml::Value::Boolean(flag) => (*flag).into(),
+        toml::Value::Datetime(datetime) => (*datetime).into(),
+        toml::Value::Array(items) => {
+            toml_edit::Value::Array(items.iter().map(toml_edit_value).collect())
+        }
+        toml::Value::Table(fields) => toml_edit::Value::InlineTable(
+            fields
+                .iter()
+                .map(|(key, value)| (key.as_str(), toml_edit_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn toml_string_array(table: &dyn TableLike, key: &str) -> Vec<String> {
     table
         .get(key)
-        .and_then(|v| v.as_array())
+        .and_then(Item::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(String::from))
@@ -761,29 +810,37 @@ fn toml_string_array(table: &toml::Table, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn set_string_array(table: &mut toml::Table, key: &str, values: &[String]) {
+fn set_string_array(table: &mut dyn TableLike, key: &str, values: &[String]) {
     if values.is_empty() {
         table.remove(key);
-    } else {
-        table.insert(
-            key.into(),
-            toml::Value::Array(
-                values
-                    .iter()
-                    .map(|s| toml::Value::String(s.clone()))
-                    .collect(),
-            ),
-        );
+    } else if toml_string_array(table, key) != values {
+        let array: toml_edit::Array = values.iter().map(String::as_str).collect();
+        set_toml_value(table, key, array);
     }
 }
 
-fn remove_string_from_array(table: &mut toml::Table, key: &str, value: &str) {
+fn remove_string_from_array(table: &mut dyn TableLike, key: &str, value: &str) {
     let mut values = toml_string_array(table, key);
     values.retain(|v| v != value);
     set_string_array(table, key, &values);
 }
 
-fn apply_grok_user_mcp_enabled(table: &mut toml::Table, server_name: &str, enabled: bool) {
+/// The `[mcp_servers]` entry for `server_name`, stored under the name itself
+/// or, when the name needed escaping, under its sanitized form.
+fn toml_mcp_entry_mut<'a>(
+    table: &'a mut toml_edit::Table,
+    server_name: &str,
+) -> Option<&'a mut dyn TableLike> {
+    let servers = table.get_mut("mcp_servers")?.as_table_like_mut()?;
+    let key = if servers.contains_key(server_name) {
+        server_name.to_string()
+    } else {
+        sanitize_mcp_name(server_name)
+    };
+    servers.get_mut(&key)?.as_table_like_mut()
+}
+
+fn apply_grok_user_mcp_enabled(table: &mut toml_edit::Table, server_name: &str, enabled: bool) {
     let safe = sanitize_mcp_name(server_name);
     let mut disabled = toml_string_array(table, "disabled_mcp_servers");
     if enabled {
@@ -793,15 +850,8 @@ fn apply_grok_user_mcp_enabled(table: &mut toml::Table, server_name: &str, enabl
     }
     set_string_array(table, "disabled_mcp_servers", &disabled);
 
-    if let Some(servers) = table.get_mut("mcp_servers").and_then(|v| v.as_table_mut()) {
-        let key = if servers.contains_key(server_name) {
-            server_name.to_string()
-        } else {
-            safe
-        };
-        if let Some(entry) = servers.get_mut(&key).and_then(|v| v.as_table_mut()) {
-            entry.insert("enabled".into(), toml::Value::Boolean(enabled));
-        }
+    if let Some(entry) = toml_mcp_entry_mut(table, server_name) {
+        set_toml_value(entry, "enabled", enabled);
     }
 }
 
@@ -839,15 +889,8 @@ fn unstick_grok_project_mcp(path: &Path, server_name: &str) -> Result<(), HkErro
         return Ok(());
     }
     modify_toml_table(path, |table| {
-        if let Some(servers) = table.get_mut("mcp_servers").and_then(|v| v.as_table_mut()) {
-            let key = if servers.contains_key(server_name) {
-                server_name.to_string()
-            } else {
-                safe
-            };
-            if let Some(entry) = servers.get_mut(&key).and_then(|v| v.as_table_mut()) {
-                entry.insert("enabled".into(), toml::Value::Boolean(true));
-            }
+        if let Some(entry) = toml_mcp_entry_mut(table, server_name) {
+            set_toml_value(entry, "enabled", true);
         }
         Ok(())
     })
@@ -907,15 +950,6 @@ pub fn set_grok_hook_enabled(
     }
 }
 
-fn grok_plugin_table(root: &mut toml::Table) -> Result<&mut toml::Table, HkError> {
-    let plugins = root
-        .entry("plugins")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| HkError::ConfigCorrupted("[plugins] is not a table".into()))?;
-    Ok(plugins)
-}
-
 /// Enable/disable a Grok plugin by stable id in `[plugins].enabled` /
 /// `[plugins].disabled`. Disabled wins on conflict; enable adds to enabled
 /// and removes from disabled.
@@ -925,7 +959,7 @@ pub fn set_grok_plugin_enabled(
     enabled: bool,
 ) -> Result<(), HkError> {
     modify_toml_table(config_path, |table| {
-        let plugins = grok_plugin_table(table)?;
+        let plugins = toml_child_table(table, "plugins")?;
         let mut enabled_list = toml_string_array(plugins, "enabled");
         let mut disabled_list = toml_string_array(plugins, "disabled");
         if enabled {
@@ -951,7 +985,10 @@ pub fn set_grok_plugin_enabled(
 fn remove_mcp_server_grok_toml(config_path: &Path, server_name: &str) -> Result<(), HkError> {
     modify_toml_table(config_path, |table| {
         let safe = sanitize_mcp_name(server_name);
-        if let Some(servers) = table.get_mut("mcp_servers").and_then(|v| v.as_table_mut()) {
+        if let Some(servers) = table
+            .get_mut("mcp_servers")
+            .and_then(Item::as_table_like_mut)
+        {
             if servers.remove(server_name).is_none() {
                 servers.remove(&safe);
             }
@@ -963,7 +1000,7 @@ fn remove_mcp_server_grok_toml(config_path: &Path, server_name: &str) -> Result<
         remove_string_from_array(table, "disabled_mcp_servers", &safe);
         if let Some(tools) = table
             .get_mut("disabled_mcp_tools")
-            .and_then(|v| v.as_table_mut())
+            .and_then(Item::as_table_like_mut)
         {
             tools.remove(server_name);
             tools.remove(&safe);
@@ -982,34 +1019,35 @@ pub fn remove_grok_plugin_lists(
     plugin_id: &str,
     plugin_name: Option<&str>,
 ) -> Result<(), HkError> {
-    // Read once, then bail before writing unless a list actually referenced
-    // the plugin: rewriting discards comments and key order, which must never
-    // happen to an untouched shared project config just because a plugin
-    // elsewhere was deleted. (A missing file reads as an empty table and
-    // returns right here.)
-    let mut doc = read_toml_table(config_path)?;
+    // A missing file, or one that never referenced the plugin, is left
+    // untouched rather than created or rewritten.
     let keep = |v: &String| v != plugin_id && plugin_name.is_none_or(|n| v != n);
-    let Some(plugins) = doc.get_mut("plugins").and_then(|v| v.as_table_mut()) else {
-        return Ok(());
+    let referenced = |plugins: &dyn TableLike| {
+        ["enabled", "disabled"]
+            .iter()
+            .any(|key| toml_string_array(plugins, key).iter().any(|v| !keep(v)))
     };
-    let references_plugin = ["enabled", "disabled"]
-        .iter()
-        .any(|key| toml_string_array(plugins, key).iter().any(|v| !keep(v)));
-    if !references_plugin {
+    if !config_path.exists() {
         return Ok(());
     }
-    for key in ["enabled", "disabled"] {
-        let mut list = toml_string_array(plugins, key);
-        list.retain(keep);
-        set_string_array(plugins, key, &list);
-    }
-    if plugins.is_empty() {
-        doc.remove("plugins");
-    }
-    atomic_write(
-        config_path,
-        &toml::to_string_pretty(&doc).map_err(|e| HkError::Internal(e.to_string()))?,
-    )
+    modify_toml_table(config_path, |doc| {
+        let Some(plugins) = doc
+            .get_mut("plugins")
+            .and_then(Item::as_table_like_mut)
+            .filter(|plugins| referenced(&**plugins))
+        else {
+            return Ok(());
+        };
+        for key in ["enabled", "disabled"] {
+            let mut list = toml_string_array(plugins, key);
+            list.retain(keep);
+            set_string_array(plugins, key, &list);
+        }
+        if plugins.is_empty() {
+            doc.remove("plugins");
+        }
+        Ok(())
+    })
 }
 
 /// Flip a Kiro MCP server's native `disabled` flag in place.
@@ -1793,6 +1831,36 @@ fn kiro_hook_matches(
             == Some(command)
 }
 
+/// A hook handler in the typed form Claude-shaped files and Copilot share.
+fn hook_handler_value(entry: &HookEntry) -> serde_json::Value {
+    match entry.kind {
+        HookKind::Command => serde_json::json!({ "type": "command", "command": entry.command }),
+        HookKind::Prompt | HookKind::Agent => {
+            serde_json::json!({ "type": entry.kind.as_str(), "prompt": entry.command })
+        }
+    }
+}
+
+/// True if a handler runs `command`, as a command or as a prompt.
+fn handler_runs(handler: &serde_json::Value, command: &str) -> bool {
+    hook_handler(handler).is_some_and(|(text, _)| text == command)
+}
+
+/// True if an entry of a flat event array (Cursor, Copilot) is the
+/// (matcher, command) hook, read the way that agent's reader lists it.
+fn flat_hook_matches(
+    format: HookFormat,
+    hook: &serde_json::Value,
+    matcher: Option<&str>,
+    command: &str,
+) -> bool {
+    let runs = match format {
+        HookFormat::Copilot => crate::adapter::copilot::hook_command(hook) == Some(command),
+        _ => hook.is_object() && handler_runs(hook, command),
+    };
+    runs && hook.get("matcher").and_then(|v| v.as_str()) == matcher
+}
+
 fn kiro_hook_value(entry: &HookEntry) -> serde_json::Value {
     let mut hook = serde_json::json!({
         "name": format!("{} {}", entry.event, entry.command),
@@ -2007,8 +2075,7 @@ pub fn deploy_hook(
                 let group = arr.iter_mut().find(|h| {
                     h.get("matcher").and_then(|v| v.as_str()).map(String::from) == entry.matcher
                 });
-                // Use object format {"type":"command","command":"..."} — accepted by Claude, required by Codex/Gemini
-                let cmd_obj = serde_json::json!({ "type": "command", "command": entry.command });
+                let cmd_obj = hook_handler_value(entry);
                 if let Some(group) = group {
                     let cmds = group.as_object_mut().and_then(|o| {
                         o.entry("hooks")
@@ -2016,9 +2083,7 @@ pub fn deploy_hook(
                             .as_array_mut()
                     });
                     if let Some(cmds) = cmds
-                        && !cmds.iter().any(|c| {
-                            c.get("command").and_then(|v| v.as_str()) == Some(&entry.command)
-                        })
+                        && !cmds.iter().any(|c| handler_runs(c, &entry.command))
                     {
                         cmds.push(cmd_obj);
                     }
@@ -2033,7 +2098,7 @@ pub fn deploy_hook(
                     arr.push(group);
                 }
             }
-            HookFormat::Cursor => {
+            HookFormat::Cursor | HookFormat::Copilot => {
                 config
                     .as_object_mut()
                     .ok_or_else(|| HkError::ConfigCorrupted("Config is not an object".into()))?
@@ -2052,9 +2117,23 @@ pub fn deploy_hook(
                 let arr = event_arr
                     .as_array_mut()
                     .ok_or_else(|| HkError::ConfigCorrupted("event is not an array".into()))?;
-                let hook_val = serde_json::json!({ "command": entry.command });
-                if !arr.contains(&hook_val) {
-                    arr.push(hook_val);
+                // Cursor's own files leave `type` off a command hook.
+                let mut hook = match (format, entry.kind) {
+                    (HookFormat::Cursor, HookKind::Command) => {
+                        serde_json::json!({ "command": entry.command })
+                    }
+                    _ => hook_handler_value(entry),
+                };
+                // "All tools" is the absence of a matcher in these files.
+                let matcher = entry.matcher.as_deref().filter(|m| !matches!(*m, "" | "*"));
+                if let Some(matcher) = matcher {
+                    hook["matcher"] = serde_json::Value::from(matcher);
+                }
+                if !arr
+                    .iter()
+                    .any(|h| flat_hook_matches(format, h, matcher, &entry.command))
+                {
+                    arr.push(hook);
                 }
             }
             HookFormat::Windsurf => {
@@ -2072,30 +2151,6 @@ pub fn deploy_hook(
                     .as_array_mut()
                     .ok_or_else(|| HkError::ConfigCorrupted("event is not an array".into()))?;
                 let hook_val = serde_json::json!({ "command": entry.command });
-                if !arr.contains(&hook_val) {
-                    arr.push(hook_val);
-                }
-            }
-            HookFormat::Copilot => {
-                config
-                    .as_object_mut()
-                    .ok_or_else(|| HkError::ConfigCorrupted("Config is not an object".into()))?
-                    .entry("version")
-                    .or_insert(serde_json::json!(1));
-                let hooks = config
-                    .as_object_mut()
-                    .unwrap()
-                    .entry("hooks")
-                    .or_insert_with(|| serde_json::json!({}));
-                let event_arr = hooks
-                    .as_object_mut()
-                    .ok_or_else(|| HkError::ConfigCorrupted("hooks is not an object".into()))?
-                    .entry(&entry.event)
-                    .or_insert_with(|| serde_json::json!([]));
-                let arr = event_arr
-                    .as_array_mut()
-                    .ok_or_else(|| HkError::ConfigCorrupted("event is not an array".into()))?;
-                let hook_val = serde_json::json!({ "type": "command", "command": entry.command });
                 if !arr.contains(&hook_val) {
                     arr.push(hook_val);
                 }
@@ -2142,23 +2197,15 @@ pub fn remove_mcp_server(
         return Ok(());
     }
     match format {
-        McpFormat::Toml => {
-            let content = std::fs::read_to_string(config_path)?;
-            let mut doc: toml::Table = content
-                .parse::<toml::Table>()
-                .map_err(|e| HkError::ConfigCorrupted(e.to_string()))?;
-            if let Some(servers) = doc.get_mut("mcp_servers").and_then(|v| v.as_table_mut()) {
+        McpFormat::Toml => modify_toml_table(config_path, |doc| {
+            if let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_like_mut) {
                 // Try original name first, then sanitized TOML key.
                 if servers.remove(server_name).is_none() {
                     servers.remove(&sanitize_mcp_name(server_name));
                 }
             }
-            atomic_write(
-                config_path,
-                &toml::to_string_pretty(&doc).map_err(|e| HkError::Internal(e.to_string()))?,
-            )?;
             Ok(())
-        }
+        }),
         McpFormat::Opencode => remove_mcp_server_opencode(config_path, server_name),
         McpFormat::HermesYaml => modify_hermes_yaml(config_path, |root| {
             if let Some(servers) = root.get_mut("mcp_servers").and_then(|v| v.as_mapping_mut()) {
@@ -2308,16 +2355,7 @@ pub fn remove_hook(
                             continue;
                         }
                         if let Some(cmds) = group.get_mut("hooks").and_then(|v| v.as_array_mut()) {
-                            // Match both string format "cmd" and object format {"type":"command","command":"cmd"}
-                            cmds.retain(|c| {
-                                if c.as_str() == Some(command) {
-                                    return false;
-                                }
-                                if c.get("command").and_then(|v| v.as_str()) == Some(command) {
-                                    return false;
-                                }
-                                true
-                            });
+                            cmds.retain(|c| !handler_runs(c, command));
                         }
                     }
                     event_arr.retain(|h| {
@@ -2331,12 +2369,11 @@ pub fn remove_hook(
                     }
                 }
             }
-            HookFormat::Cursor => {
+            HookFormat::Cursor | HookFormat::Copilot => {
                 if let Some(hooks) = config.get_mut("hooks").and_then(|v| v.as_object_mut())
                     && let Some(event_arr) = hooks.get_mut(event).and_then(|v| v.as_array_mut())
                 {
-                    let cmd_val = serde_json::json!({ "command": command });
-                    event_arr.retain(|h| h != &cmd_val);
+                    event_arr.retain(|h| !flat_hook_matches(format, h, matcher, command));
                     if event_arr.is_empty() {
                         hooks.remove(event);
                     }
@@ -2350,17 +2387,6 @@ pub fn remove_hook(
                         h.get("command").and_then(|v| v.as_str()) != Some(command)
                             && h.get("powershell").and_then(|v| v.as_str()) != Some(command)
                     });
-                    if event_arr.is_empty() {
-                        hooks.remove(event);
-                    }
-                }
-            }
-            HookFormat::Copilot => {
-                if let Some(hooks) = config.get_mut("hooks").and_then(|v| v.as_object_mut())
-                    && let Some(event_arr) = hooks.get_mut(event).and_then(|v| v.as_array_mut())
-                {
-                    event_arr
-                        .retain(|h| h.get("command").and_then(|v| v.as_str()) != Some(command));
                     if event_arr.is_empty() {
                         hooks.remove(event);
                     }
@@ -2475,14 +2501,14 @@ pub fn restore_mcp_server(
 ) -> Result<(), HkError> {
     match format {
         McpFormat::Toml => {
-            // Transcode the saved JSON snapshot back to TOML wholesale. The
-            // snapshot is the raw on-disk table (read_mcp_server_config), so a
-            // generic conversion preserves every key — url, http_headers, and
-            // anything Codex adds later — where a field-by-field copy through
-            // McpServerEntry silently dropped unknown ones.
-            let toml_val: toml::Value = serde_json::from_value(entry.clone())
+            // Only reached for a server that an older HarnessKit disabled by
+            // removing it: Codex now toggles in place (set_codex_mcp_enabled).
+            // The snapshot is the raw on-disk table as JSON, so transcoding it
+            // back wholesale preserves every key — url, http_headers, and
+            // anything Codex adds later.
+            let fields: toml::Table = serde_json::from_value(entry.clone())
                 .map_err(|e| HkError::ConfigCorrupted(format!("saved MCP snapshot: {e}")))?;
-            upsert_mcp_server_toml(config_path, server_name, toml_val)
+            upsert_mcp_server_toml(config_path, server_name, fields, CODEX_MCP_KEYS)
         }
         McpFormat::Opencode => restore_mcp_server_opencode(config_path, server_name, entry),
         McpFormat::HermesYaml => unreachable!(
@@ -2588,7 +2614,10 @@ pub fn restore_hook(
                 let arr = event_arr
                     .as_array_mut()
                     .ok_or_else(|| HkError::ConfigCorrupted("hook event is not an array".into()))?;
-                arr.push(entry.clone());
+                match entry {
+                    serde_json::Value::Array(entries) => arr.extend(entries.iter().cloned()),
+                    _ => arr.push(entry.clone()),
+                }
             }
             HookFormat::Windsurf => {
                 let hooks = config
@@ -2667,6 +2696,30 @@ pub fn set_plugin_enabled(
     })
 }
 
+/// Codex MCP toggle: set `enabled` on `[mcp_servers.<name>]` in place, keeping
+/// every other key (`env`, `http_headers`, ...) so nothing is lost while the
+/// server is off. Codex's own off switch; read back by `read_mcp_servers`.
+/// Docs: https://developers.openai.com/codex/mcp
+pub fn set_codex_mcp_enabled(
+    config_path: &Path,
+    server_name: &str,
+    enabled: bool,
+) -> Result<(), HkError> {
+    if !config_path.exists() {
+        return Err(HkError::NotFound(format!(
+            "Codex config not found: {}",
+            config_path.display()
+        )));
+    }
+    modify_toml_table(config_path, |doc| {
+        let entry = toml_mcp_entry_mut(doc, server_name).ok_or_else(|| {
+            HkError::NotFound(format!("MCP server '{server_name}' not found in config"))
+        })?;
+        set_toml_value(entry, "enabled", enabled);
+        Ok(())
+    })
+}
+
 /// Set [plugins."plugin_key"] enabled = true/false in Codex config.toml.
 /// Uses file locking to prevent concurrent read-modify-write races.
 pub fn set_codex_plugin_enabled(
@@ -2687,26 +2740,12 @@ pub fn set_codex_plugin_enabled(
 
     let mut content = String::new();
     (&file).read_to_string(&mut content)?;
-    let mut doc: toml::Table = if content.is_empty() {
-        toml::Table::new()
-    } else {
-        content
-            .parse::<toml::Table>()
-            .map_err(|e| HkError::ConfigCorrupted(e.to_string()))?
-    };
-    let plugins = doc
-        .entry("plugins")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| HkError::ConfigCorrupted("plugins is not a table".into()))?;
-    let entry = plugins
-        .entry(plugin_key)
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| HkError::ConfigCorrupted("plugin entry is not a table".into()))?;
-    entry.insert("enabled".into(), toml::Value::Boolean(enabled));
+    let mut doc = parse_toml_document(&content)?;
+    let plugins = toml_child_table(doc.as_table_mut(), "plugins")?;
+    let entry = toml_child_table(plugins, plugin_key)?;
+    set_toml_value(entry, "enabled", enabled);
 
-    let output = toml::to_string_pretty(&doc).map_err(|e| HkError::Internal(e.to_string()))?;
+    let output = render_toml_document(&doc, &content);
     (&file).seek(SeekFrom::Start(0))?;
     file.set_len(0)?;
     (&file).write_all(output.as_bytes())?;
@@ -2729,15 +2768,13 @@ pub fn remove_codex_plugin_entry(config_path: &Path, plugin_key: &str) -> Result
 
     let mut content = String::new();
     (&file).read_to_string(&mut content)?;
-    let mut doc: toml::Table = content
-        .parse::<toml::Table>()
-        .map_err(|e| HkError::ConfigCorrupted(e.to_string()))?;
+    let mut doc = parse_toml_document(&content)?;
 
-    if let Some(plugins) = doc.get_mut("plugins").and_then(|v| v.as_table_mut()) {
+    if let Some(plugins) = doc.get_mut("plugins").and_then(Item::as_table_like_mut) {
         plugins.remove(plugin_key);
     }
 
-    let output = toml::to_string_pretty(&doc).map_err(|e| HkError::Internal(e.to_string()))?;
+    let output = render_toml_document(&doc, &content);
     (&file).seek(SeekFrom::Start(0))?;
     file.set_len(0)?;
     (&file).write_all(output.as_bytes())?;
@@ -3069,40 +3106,36 @@ pub fn read_hook_config(
                 if group_matcher != matcher {
                     continue;
                 }
-                if let Some(cmds) = group.get("hooks").and_then(|v| v.as_array())
-                    && cmds.iter().any(|c| {
-                        // Match both string format "cmd" and object format {"command":"cmd"}
-                        c.as_str() == Some(command)
-                            || c.get("command").and_then(|v| v.as_str()) == Some(command)
-                    })
-                {
-                    return Ok(Some(group.clone()));
+                // Keep only this hook's handler: the group's other handlers
+                // stay in the file, and restoring them too would run them twice.
+                let mut snapshot = group.clone();
+                if let Some(handlers) = snapshot.get_mut("hooks").and_then(|v| v.as_array_mut()) {
+                    handlers.retain(|handler| handler_runs(handler, command));
+                    if !handlers.is_empty() {
+                        return Ok(Some(snapshot));
+                    }
                 }
             }
             Ok(None)
         }
-        HookFormat::Cursor => {
-            let cmd_val = serde_json::json!({ "command": command });
-            for entry in event_arr {
-                if entry == &cmd_val {
-                    return Ok(Some(entry.clone()));
-                }
-            }
-            Ok(None)
+        HookFormat::Cursor | HookFormat::Copilot => {
+            // Entries that differ only in other keys are one row, and
+            // `remove_hook` takes them all out, so all of them are saved.
+            let mut entries: Vec<serde_json::Value> = event_arr
+                .iter()
+                .filter(|hook| flat_hook_matches(format, hook, matcher, command))
+                .cloned()
+                .collect();
+            Ok(match entries.len() {
+                0 | 1 => entries.pop(),
+                _ => Some(serde_json::Value::Array(entries)),
+            })
         }
         HookFormat::Windsurf => {
             for entry in event_arr {
                 if entry.get("command").and_then(|v| v.as_str()) == Some(command)
                     || entry.get("powershell").and_then(|v| v.as_str()) == Some(command)
                 {
-                    return Ok(Some(entry.clone()));
-                }
-            }
-            Ok(None)
-        }
-        HookFormat::Copilot => {
-            for entry in event_arr {
-                if entry.get("command").and_then(|v| v.as_str()) == Some(command) {
                     return Ok(Some(entry.clone()));
                 }
             }
@@ -4436,6 +4469,7 @@ mod tests {
             event: "PreToolUse".into(),
             matcher: Some("Bash".into()),
             command: "echo test".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::ClaudeLike).unwrap();
@@ -4464,6 +4498,7 @@ mod tests {
             event: "PreToolUse".into(),
             matcher: Some("Bash".into()),
             command: "echo second".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::ClaudeLike).unwrap();
@@ -4489,6 +4524,7 @@ mod tests {
             event: "PreToolUse".into(),
             matcher: Some("Bash".into()),
             command: "echo test".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::ClaudeLike).unwrap();
@@ -4736,6 +4772,7 @@ mod tests {
             event: "stop".into(),
             matcher: None,
             command: "echo done".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::Cursor).unwrap();
@@ -4757,6 +4794,7 @@ mod tests {
             event: "PreToolUse".into(),
             matcher: None,
             command: "./check.sh".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::Copilot).unwrap();
@@ -4776,6 +4814,7 @@ mod tests {
             event: "pre_user_prompt".into(),
             matcher: None,
             command: "echo hi".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::Windsurf).unwrap();
@@ -4794,6 +4833,7 @@ mod tests {
             event: "PostFileSave".into(),
             matcher: Some("\\.ts$".into()),
             command: "npm run lint".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::KiroIde).unwrap();
@@ -4966,6 +5006,7 @@ mod tests {
             event: "PostFileSave".into(),
             matcher: Some("\\.ts$".into()),
             command: "npm run lint".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&config, &entry, HookFormat::KiroIde).unwrap();
@@ -5078,6 +5119,7 @@ mod tests {
             event: "pre_tool_call".into(),
             matcher: Some("terminal".into()),
             command: "~/.hermes/agent-hooks/block.sh".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&cfg, &entry, HookFormat::HermesYaml).unwrap();
@@ -5141,6 +5183,7 @@ mod tests {
             event: "pre_tool_call".into(),
             matcher: Some("terminal".into()),
             command: "~/.hermes/agent-hooks/block.sh".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         // Deploying the identical hook twice must not duplicate the list item.
@@ -5165,6 +5208,7 @@ mod tests {
             event: "on_session_start".into(),
             matcher: None,
             command: "~/.hermes/agent-hooks/log.sh".into(),
+            kind: HookKind::Command,
             enabled: true,
         };
         deploy_hook(&cfg, &entry, HookFormat::HermesYaml).unwrap();
@@ -5319,6 +5363,116 @@ mod tests {
         let cfg = tmp.path().join("config.yaml");
         std::fs::write(&cfg, "mcp_servers:\n  time:\n    command: uvx\n").unwrap();
         assert!(set_hermes_mcp_enabled(&cfg, "ghost", false).is_err());
+    }
+
+    const COMMENTED_CODEX_CONFIG: &str = "\
+# my config
+model = \"gpt-5\" # preferred
+
+# second on purpose
+[mcp_servers.my-srv]
+command = \"npx\"
+startup_timeout_sec = 20 # slow machine
+args = [\"-y\", \"srv\"] # pinned
+
+[mcp_servers.my-srv.env]
+TOKEN = \"secret\" # rotate monthly
+DEBUG = \"1\"
+
+[mcp_servers.other]
+command = \"x\"
+";
+
+    #[test]
+    fn test_set_codex_mcp_enabled_changes_only_the_enabled_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config.toml");
+        std::fs::write(&cfg, COMMENTED_CODEX_CONFIG).unwrap();
+        let with_flag = |flag: &str| {
+            COMMENTED_CODEX_CONFIG.replace("# pinned\n", &format!("# pinned\nenabled = {flag}\n"))
+        };
+
+        // Original name `my srv` resolves to the sanitized key `my-srv`.
+        set_codex_mcp_enabled(&cfg, "my srv", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), with_flag("false"));
+
+        set_codex_mcp_enabled(&cfg, "my srv", true).unwrap();
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), with_flag("true"));
+
+        // A file with Windows line endings keeps them.
+        std::fs::write(&cfg, COMMENTED_CODEX_CONFIG.replace('\n', "\r\n")).unwrap();
+        set_codex_mcp_enabled(&cfg, "my srv", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&cfg).unwrap(),
+            with_flag("false").replace('\n', "\r\n")
+        );
+    }
+
+    #[test]
+    fn test_upsert_mcp_server_toml_writes_into_an_inline_servers_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config.toml");
+        let inline = "mcp_servers = { a = { command = \"x\" }, broken = \"not a table\" }\n";
+        std::fs::write(&cfg, inline).unwrap();
+        let entry: toml::Table = "command = \"new\"".parse().unwrap();
+        upsert_mcp_server_toml(&cfg, "b", entry.clone(), CODEX_MCP_KEYS).unwrap();
+        upsert_mcp_server_toml(&cfg, "broken", entry, CODEX_MCP_KEYS).unwrap();
+        let doc: toml::Table = std::fs::read_to_string(&cfg).unwrap().parse().unwrap();
+        assert_eq!(doc["mcp_servers"]["a"]["command"].as_str(), Some("x"));
+        assert_eq!(doc["mcp_servers"]["b"]["command"].as_str(), Some("new"));
+        assert_eq!(
+            doc["mcp_servers"]["broken"]["command"].as_str(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn test_upsert_mcp_server_toml_replaces_only_the_keys_it_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config.toml");
+        std::fs::write(&cfg, COMMENTED_CODEX_CONFIG).unwrap();
+        // A server the user switched off stays off when it is reinstalled.
+        set_codex_mcp_enabled(&cfg, "my-srv", false).unwrap();
+        let entry: toml::Table = "command = \"new\"\n[env]\nTOKEN = \"fresh\""
+            .parse()
+            .unwrap();
+        upsert_mcp_server_toml(&cfg, "my-srv", entry.clone(), CODEX_MCP_KEYS).unwrap();
+        upsert_mcp_server_toml(&cfg, "added", entry, CODEX_MCP_KEYS).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&cfg).unwrap(),
+            "\
+# my config
+model = \"gpt-5\" # preferred
+
+# second on purpose
+[mcp_servers.my-srv]
+command = \"new\"
+startup_timeout_sec = 20 # slow machine
+enabled = false
+
+[mcp_servers.my-srv.env]
+TOKEN = \"fresh\" # rotate monthly
+
+[mcp_servers.other]
+command = \"x\"
+
+[mcp_servers.added]
+command = \"new\"
+
+[mcp_servers.added.env]
+TOKEN = \"fresh\"
+"
+        );
+    }
+
+    #[test]
+    fn test_set_codex_mcp_enabled_missing_server_or_file_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config.toml");
+        assert!(set_codex_mcp_enabled(&cfg, "a", false).is_err());
+        assert!(!cfg.exists(), "must not create the config file");
+        std::fs::write(&cfg, "[mcp_servers.a]\ncommand = \"x\"\n").unwrap();
+        assert!(set_codex_mcp_enabled(&cfg, "ghost", false).is_err());
     }
 
     #[test]

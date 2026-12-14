@@ -80,7 +80,9 @@ function makeGroup(instances: Extension[]): GroupedExtension {
 
 describe("ManageAgentsDialog", () => {
   beforeEach(() => {
-    installToAgent.mockReset().mockResolvedValue("new-id");
+    installToAgent
+      .mockReset()
+      .mockResolvedValue({ name: "pdf", matcher_copied_as_written: null });
     deleteExtension.mockReset().mockResolvedValue(undefined);
     useScopeStore.setState({ current: { type: "global" }, hydrated: true });
     useAgentStore.setState({
